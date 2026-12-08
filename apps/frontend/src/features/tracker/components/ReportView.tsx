@@ -16,6 +16,9 @@ const sourceLabel = (source: string) => {
 
 const depthLabel = (depth?: string) => (depth ? depth[0].toUpperCase() + depth.slice(1) : 'Research');
 
+const scopeLabel = (scope?: string, historicalRangeDays?: number) =>
+  scope === 'historical' ? `Past ${historicalRangeDays ?? 30} days` : 'Current snapshot';
+
 const externalStatusLabel = (story: ResearchStoryRecord) => {
   if (story.external.status === 'success') return 'Linked page usable';
   if (story.external.status === 'unusable') return 'Linked page retrieved · content unusable';
@@ -100,8 +103,13 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <Badge variant="secondary">{depthLabel(plan.depth)}</Badge>
-          <span>{plan.sources.map(sourceLabel).join(' + ')}</span>
-          <span>·</span>
+          <Badge variant="outline">{scopeLabel(plan.scope, plan.historicalRangeDays)}</Badge>
+          {plan.scope !== 'historical' && (
+            <>
+              <span>{plan.sources.map(sourceLabel).join(' + ')}</span>
+              <span>·</span>
+            </>
+          )}
           <span>{new Date(generatedAt).toLocaleString()}</span>
         </div>
         <div className="flex gap-2">
@@ -149,7 +157,11 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
               <Search className="h-4 w-4 text-primary" />Candidate stories
             </div>
             <p className="mt-2 text-2xl font-semibold">{stats.candidateStories}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{stats.selectedStories} selected for deeper analysis</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {stats.historicalStoriesConsidered
+                ? `${stats.historicalStoriesConsidered} ranked across the period · ${stats.selectedStories} selected for deeper analysis`
+                : `${stats.selectedStories} selected for deeper analysis`}
+            </p>
           </CardContent>
         </Card>
         <Card>

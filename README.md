@@ -4,7 +4,7 @@
   <a href="https://dashboard.decodo.com/web-data/pricing?utm_source=github&utm_medium=social&utm_campaign=hackernews-research"><img src="https://github.com/user-attachments/assets/233d4e4e-8f64-4179-a32e-a4b9cf78137f" alt="Decodo Web Data API" /></a>
 </p>
 
-**Hacker News Research** is an open-source AI research agent for Hacker News trends. It picks promising HN submissions, follows their external links, reads the linked pages as Markdown, and analyzes them together with the HN discussion to show what developers are building, struggling with, and finding interesting. You choose the research depth.
+**Hacker News Research** is an open-source AI research agent for Hacker News trends. It picks promising HN submissions, follows their external links, reads the linked pages as Markdown, and analyzes them together with the HN discussion to show what developers are building, struggling with, and finding interesting. You choose the research scope and depth, including 7-day, 30-day, or 90-day historical investigations.
 
 Unlike a Hacker News digest or title-keyword tracker, Hacker News Research combines story discovery, linked-page analysis, comment analysis, and cross-story synthesis in one report.
 
@@ -25,6 +25,7 @@ Unlike a Hacker News digest or title-keyword tracker, Hacker News Research combi
 - [How it works](#how-it-works)
 - [Example report](#example-report)
 - [Track Hacker News trends beyond titles and points](#track-hacker-news-trends-beyond-titles-and-points)
+- [Research Hacker News across 7, 30, or 90 days](#research-hacker-news-across-7-30-or-90-days)
 - [Choose your research depth](#choose-your-research-depth)
 - [Recurring monitors](#recurring-monitors)
 - [How Hacker News Research compares](#how-hacker-news-research-compares)
@@ -43,9 +44,9 @@ Hacker News Research works as a topic research tool and trend analysis tool for:
 
 ## How it works
 
-1. **Choose HN sources**. Select Front page, New HN submissions, Ask HN, Show HN, or a combination.
-2. **Choose research depth**. Quick, Standard, and Deep control the research budget.
-3. **Collect Hacker News data**. The backend uses the official Hacker News API to collect candidate submissions, metadata, and comment threads.
+1. **Choose a research scope**. Keep the current HN snapshot or select Historical trends for a 7-day, 30-day, or 90-day window. Current snapshots support Front page, New HN submissions, Ask HN, and Show HN feed selection.
+2. **Choose research depth**. Quick, Standard, and Deep control the investigation budget independently of the timeframe.
+3. **Collect Hacker News data**. The current snapshot uses the official Hacker News API. Historical research discovers time-filtered story metadata through HN Search by Algolia, then uses the official HN API for relevant comments. The historical pipeline applies daily and weekly sampling caps so a single busy news day does not dominate the report.
 4. **Triage promising stories**. Lower-cost LLM passes evaluate smaller batches of candidates, then assemble one global shortlist without per-feed quotas.
 5. **Retrieve selected linked pages**. External URLs are collected with [Decodo Web Data API](https://decodo.com/web-data-api) and returned as Markdown.
 6. **Analyze each selected story independently**. The research model combines the HN submission, discussion, and usable linked-page content for that story.
@@ -53,7 +54,7 @@ Hacker News Research works as a topic research tool and trend analysis tool for:
 8. **Synthesize the report**. Findings are checked against their source, discussion, or submission evidence, including grounded content ideas. A separate, evidence-checked editorial pass writes a concise research summary, with a safe fallback if validation fails.
 9. **Store and export the run**. MongoDB stores completed reports in History, and reports can be exported as Markdown or JSON.
 
-The Hacker News API supplies HN-native data. The Web Data API is used only for external pages linked by selected submissions.
+The official Hacker News API supplies current HN data and comments; Algolia powers historical discovery. The Web Data API is used only for external pages linked by selected submissions.
 
 ## Example report
 
@@ -116,6 +117,14 @@ You can research:
 The selected feeds define the candidate pool. They aren't quotas for the final shortlist: one source can contribute more investigated stories than another if the research triage finds stronger leads there.
 
 Each completed report shows **source contribution**, so you can see how many candidate and investigated stories came from each selected feed.
+
+## Research Hacker News across 7, 30, or 90 days
+
+The **Historical trends** research scope lets you look beyond the currently visible Hacker News feeds. Choose the past **7, 30, or 90 days** and a Quick, Standard, or Deep research depth to investigate selected submissions throughout that period. The default **Current snapshot** mode remains available for research on the active HN feeds.
+
+Historical discovery uses HN Search by Algolia to retrieve submission metadata within the selected date range. It then ranks a broader pool of stories by engagement and applies daily and weekly selection caps to preserve coverage across the timeframe. Ask HN and Show HN are considered for diversity when available. Selected submissions follow the same linked-page retrieval, discussion analysis, and evidence-validation pipeline as current research.
+
+The resulting report distinguishes themes supported by stories spread across multiple dates from concentrated short-lived clusters. The research is **a selective sample, not an exhaustive archive or a measurement of growth relative to earlier runs**. Saved reports can be revisited through History, but the application does not automatically compare separate completed runs for longitudinal growth or decline.
 
 ## Choose your research depth
 

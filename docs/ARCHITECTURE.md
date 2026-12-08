@@ -1,6 +1,6 @@
 # Hacker News Intelligence architecture
 
-The current version uses Hacker News as the discovery and discussion layer, Decodo Web Data API as the external-web enrichment layer, and an LLM in four roles: low-cost triage, isolated per-story analysis, cross-story synthesis, and evidence-checked editorial summarization.
+The current version uses Hacker News as the discovery and discussion layer, Decodo Web Data API as the external-web enrichment layer, and an LLM in four roles: low-cost triage, isolated per-story analysis, cross-story synthesis, and evidence-checked editorial summarization. Research can run as the existing current snapshot or as optional historical analysis across the past 7, 30, or 90 days.
 
 ## Research quality upgrades
 
@@ -13,20 +13,24 @@ The current version uses Hacker News as the discovery and discussion layer, Deco
 
 ## Pipeline
 
-1. The frontend submits a set of Hacker News sources (`top`, `new`, `ask`, `show`) and a research depth (`quick`, `standard`, `deep`). In the UI, `new` is described as “New HN submissions” to make clear that submission recency does not imply publication recency.
-2. `HackerNewsService` retrieves story IDs and item metadata from the free official Hacker News API. The Web Data API is not used to reproduce data already available from the official API.
-3. Obvious unusable items are removed and duplicate stories across HN surfaces are merged.
-4. A lightweight LLM triage pass sees only HN metadata and submission text. It selects the leads most likely to reveal meaningful developer interests. Comments are not fetched before triage. Every selected lead with an external URL is then treated as an enrichment target. This is a deterministic pipeline rule; the triage LLM does not decide whether a selected URL should be followed.
-5. Research depth controls the candidate pool, shortlist size, comment depth, Markdown budget, and LLM output budgets. External-page attempts track the shortlist: every selected lead with an external URL is attempted.
-6. HN comments are fetched only for shortlisted leads.
-7. Every shortlisted external URL is sent to Decodo Web Data API. Requests use `proxy_pool: "premium"`, `headless: "html"`, and `markdown: true`. Failed external retrieval is non-fatal. Scraping and story analysis are pipelined: as soon as one story's external-page attempt finishes, that story can enter analysis while other pages are still being fetched. Scraping and analysis keep separate concurrency caps (4 and the depth-specific story-analysis limit), so one slow page no longer blocks all analysis.
-8. Retrieval success is separated from evidence usability. A deterministic pre-check hard-rejects only clear failures such as very thin responses, access challenges, login/error pages, and generic Notion workspace shells. Ambiguous JavaScript/app-shell markers are flagged as suspicious rather than rejected; the already-scheduled isolated story-analysis call inspects the retrieved Markdown and makes the final semantic usability decision. Retrieved-but-unusable Markdown is not supplied as source evidence to downstream synthesis.
-9. Large usable Markdown pages are compacted before LLM analysis. The tool keeps the opening section, page headings, and ending section instead of sending the complete page blindly.
-10. Each shortlisted story is analyzed in its own LLM call as soon as its own scrape state is known. This isolation prevents details from unrelated stories leaking into one another and keeps the linked source distinct from HN reaction.
-11. The batch triage call assigns a canonical lowercase `topicKey` to every selected story, reusing the exact key for genuinely related subject families visible in the candidate set. Each isolated story analysis confirms or corrects that key after reading the source/discussion and adds narrower `issueKeys` for angles such as calibration, benchmarking, cost, or sandbox overhead.
-12. Theme validation starts from exact `topicKey` matches across at least two independently analyzed stories. Generic topic keys such as `ai`, `security`, `python`, `tooling`, and `developer-tools` are rejected. Exact key equality alone is not sufficient: stories must also have concrete story-to-story support through a shared non-generic subject anchor (for example `jev`, `saml`, or `gvisor`) or at least two independently produced matching `issueKeys`. This splits out false-positive co-members that share only an abstract goal. The final synthesis call may create a recurring theme only from one of these validated components; otherwise stories stay separate.
-13. MongoDB stores the configuration, selected research leads, analyses, report, run statistics, and LLM token usage. Recurring monitors reuse the same pipeline.
-14. Run statistics expose per-source contribution for both the candidate pool and investigated shortlist. Each story is attributed once to the selected feed where it has the strongest (lowest) HN rank, so overlapping Top/New/Ask/Show membership does not inflate totals.
+1. The frontend first chooses a research scope. `Current snapshot` is the default and keeps the existing behavior. `Historical trends` reveals 7-day, 30-day, and 90-day ranges. Research depth (`quick`, `standard`, `deep`) remains a separate control.
+2. Current-snapshot runs also expose the existing Hacker News source filters (`top`, `new`, `ask`, `show`). In the UI, `new` is described as “New HN submissions” to make clear that submission recency does not imply publication recency. Historical runs deliberately hide these live-feed filters because past front-page membership cannot be reconstructed reliably from the current HN feeds.
+3. Current-snapshot discovery uses the free official Hacker News API exactly as before. Historical discovery uses the HN Algolia search index with a `created_at_i` range and the `story` tag to retrieve ranked story metadata across the complete selected period. Ask HN and Show HN tags on returned stories are retained for diversity selection. The Web Data API is not used to reproduce data already available from Hacker News.
+4. Historical discovery considers a much larger metadata-only pool before any LLM call: up to 250 stories for 7 days, 500 for 30 days, and 1,000 for 90 days. Stories are ranked by HN engagement, then daily and weekly caps prevent a single news day from dominating the candidate set. About 18% of candidate slots are reserved for Ask HN and Show HN diversity when those stories are available.
+5. Historical candidate budgets scale with both time range and research depth. A second set of temporal caps is applied to the final investigation shortlist so the expensive analysis phase also stays distributed across the selected period.
+6. Obvious unusable items are removed and duplicate stories across HN surfaces are merged.
+7. A lightweight LLM triage pass sees only HN metadata and submission text. Historical candidates also include their submission timestamps so triage can preserve useful temporal spread. Comments are not fetched before triage. Every selected lead with an external URL is then treated as an enrichment target. This is a deterministic pipeline rule; the triage LLM does not decide whether a selected URL should be followed.
+8. Research depth controls the candidate pool, shortlist size, comment depth, Markdown budget, and LLM output budgets. External-page attempts track the shortlist: every selected lead with an external URL is attempted.
+9. HN comments are fetched only for shortlisted leads. Historical stories discovered through Algolia are hydrated from the official HN item API when their comment IDs are needed.
+10. Every shortlisted external URL is sent to Decodo Web Data API. Requests use `proxy_pool: "premium"`, `headless: "html"`, and `markdown: true`. Failed external retrieval is non-fatal. Scraping and story analysis are pipelined: as soon as one story's external-page attempt finishes, that story can enter analysis while other pages are still being fetched. Scraping and analysis keep separate concurrency caps (4 and the depth-specific story-analysis limit), so one slow page no longer blocks all analysis.
+11. Retrieval success is separated from evidence usability. A deterministic pre-check hard-rejects only clear failures such as very thin responses, access challenges, login/error pages, and generic Notion workspace shells. Ambiguous JavaScript/app-shell markers are flagged as suspicious rather than rejected; the already-scheduled isolated story-analysis call inspects the retrieved Markdown and makes the final semantic usability decision. Retrieved-but-unusable Markdown is not supplied as source evidence to downstream synthesis.
+12. Large usable Markdown pages are compacted before LLM analysis. The tool keeps the opening section, page headings, and ending section instead of sending the complete page blindly.
+13. Each shortlisted story is analyzed in its own LLM call as soon as its own scrape state is known. This isolation prevents details from unrelated stories leaking into one another and keeps the linked source distinct from HN reaction.
+14. The batch triage call assigns a canonical lowercase `topicKey` to every selected story, reusing the exact key for genuinely related subject families visible in the candidate set. Each isolated story analysis confirms or corrects that key after reading the source/discussion and adds narrower `issueKeys` for angles such as calibration, benchmarking, cost, or sandbox overhead.
+15. Theme validation starts from exact `topicKey` matches across at least two independently analyzed stories. Generic topic keys such as `ai`, `security`, `python`, `tooling`, and `developer-tools` are rejected. Exact key equality alone is not sufficient: stories must also have concrete story-to-story support through a shared non-generic subject anchor. Historical runs add one more requirement: a theme must span a meaningful portion of the selected period to qualify as recurring. Concentrated same-event clusters remain standalone spikes rather than being promoted to sustained trends.
+16. The synthesis stage receives story timestamps and deterministic temporal metadata in historical mode. It may describe supported recurrence but is explicitly prevented from claiming growth, decline, acceleration, or exhaustive coverage when the selected evidence does not establish those claims.
+17. MongoDB stores the configuration, selected research leads, analyses, report, run statistics, and LLM token usage. Recurring monitors reuse the same pipeline and can store either current-snapshot or historical research plans.
+18. Current-snapshot statistics expose per-source contribution for both the candidate pool and investigated shortlist. Historical runs instead expose how many stories were ranked across the selected period before temporal balancing.
 
 A normal Quick run therefore uses one triage call, up to five compact story-analysis calls, and one synthesis call. Quick mode also excludes HN-native stories with no external URL and zero comments so its limited investigation slots stay evidence-dense. Malformed structured output can trigger one retry for the affected stage.
 
@@ -41,6 +45,16 @@ The current version defaults are intentionally easy to tune:
 | Deep | 100 | 16 | up to 16 | 12 | 22,000 chars |
 
 These are research budgets, not claims about the amount of useful content on Hacker News. The LLM may select fewer leads when the available candidates are weak. Any selected lead with an external URL is attempted; failures remain non-fatal.
+
+Historical mode expands the metadata and shortlist budgets without scaling linearly with the length of the period:
+
+| Historical range | Quick candidates / leads | Standard candidates / leads | Deep candidates / leads | Metadata considered before balancing |
+| --- | ---: | ---: | ---: | ---: |
+| Past 7 days | 35 / 6 | 50 / 10 | 65 / 14 | up to 250 |
+| Past 30 days | 55 / 8 | 80 / 14 | 100 / 20 | up to 500 |
+| Past 90 days | 80 / 10 | 120 / 18 | 150 / 26 | up to 1,000 |
+
+Historical candidate caps are 10 stories per day for 7-day runs, 5 per day and 25 per seven-day bucket for 30-day runs, and 3 per day and 20 per seven-day bucket for 90-day runs. The investigation shortlist uses tighter caps so expensive LLM analysis cannot collapse onto one event-heavy date.
 
 ## LLM quality and cost controls
 
@@ -70,7 +84,7 @@ For discussion-derived facts, the isolated story pass records the exact supporti
 
 Temporal consistency is guarded at both story-analysis and final-synthesis stages. Generated calendar years are retained only when the same year appears in the supporting evidence; unsupported editorial date-stamping such as an invented year in a content-opportunity title is removed rather than replaced with another assumed year.
 
-The current version doesn't make longitudinal claims such as a topic growing or declining unless future historical comparison logic supplies that evidence.
+Historical mode can now identify recurring themes across separate dates and distinguish them from concentrated spikes. It still does not claim that a topic is growing or declining unless the supplied chronological evidence directly establishes that direction.
 
 ## Failure handling
 

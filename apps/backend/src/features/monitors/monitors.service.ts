@@ -48,6 +48,10 @@ export class MonitorsService implements OnModuleInit, OnModuleDestroy {
       plan: {
         sources: dto.sources?.length ? dto.sources : ['top', 'new', 'ask', 'show'],
         depth: dto.depth ?? 'standard',
+        scope: dto.scope ?? 'current',
+        ...(dto.scope === 'historical'
+          ? { historicalRangeDays: dto.historicalRangeDays ?? 30 }
+          : {}),
       },
       cadence: dto.cadence,
       intervalHours: dto.cadence === 'custom-hours' ? dto.intervalHours ?? 1 : undefined,

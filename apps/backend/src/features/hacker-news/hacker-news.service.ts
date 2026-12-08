@@ -1,6 +1,6 @@
 import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import * as cheerio from 'cheerio';
-import type { HnComment, HnSource, HnStory } from './hacker-news.types';
+import type { HistoricalRangeDays, HnComment, HnSource, HnStory } from './hacker-news.types';
 
 type HnItem = {
   id: number;
@@ -18,6 +18,34 @@ type HnItem = {
   descendants?: number;
 };
 
+type AlgoliaStoryHit = {
+  objectID?: string;
+  title?: string | null;
+  url?: string | null;
+  author?: string | null;
+  points?: number | null;
+  num_comments?: number | null;
+  story_text?: string | null;
+  created_at_i?: number | null;
+  _tags?: string[];
+};
+
+type AlgoliaSearchResponse = {
+  hits?: AlgoliaStoryHit[];
+  nbPages?: number;
+};
+
+export type HistoricalCollectionResult = {
+  stories: HnStory[];
+  consideredStories: number;
+};
+
+type HistoricalCollectionProfile = {
+  considerationLimit: number;
+  dailyCap: number;
+  weeklyCap?: number;
+};
+
 const SOURCE_ENDPOINTS: Record<HnSource, string> = {
   top: 'topstories',
   new: 'newstories',
@@ -27,6 +55,13 @@ const SOURCE_ENDPOINTS: Record<HnSource, string> = {
 
 const HN_BASE_URL = 'https://hacker-news.firebaseio.com/v0';
 const HN_WEB_URL = 'https://news.ycombinator.com/item?id=';
+const HN_ALGOLIA_URL = 'https://hn.algolia.com/api/v1';
+
+const HISTORICAL_COLLECTION_PROFILES: Record<HistoricalRangeDays, HistoricalCollectionProfile> = {
+  7: { considerationLimit: 250, dailyCap: 10 },
+  30: { considerationLimit: 500, dailyCap: 5, weeklyCap: 25 },
+  90: { considerationLimit: 1_000, dailyCap: 3, weeklyCap: 20 },
+};
 
 async function mapWithConcurrency<T, R>(
   values: T[],
@@ -92,8 +127,42 @@ export class HackerNewsService {
     return stories;
   }
 
+  async collectHistoricalStories(
+    rangeDays: HistoricalRangeDays,
+    candidateLimit: number,
+  ): Promise<HistoricalCollectionResult> {
+    const profile = HISTORICAL_COLLECTION_PROFILES[rangeDays];
+    const endUnix = Math.floor(Date.now() / 1000);
+    const startUnix = endUnix - rangeDays * 24 * 60 * 60;
+    const ranked = (await this.searchHistoricalStories(
+      startUnix,
+      endUnix,
+      profile.considerationLimit,
+    ))
+      .sort((a, b) => this.historicalEngagementScore(b) - this.historicalEngagementScore(a) || b.time - a.time)
+      .slice(0, profile.considerationLimit);
+    const stories = this.selectHistoricallyBalancedStories(
+      ranked,
+      candidateLimit,
+      startUnix,
+      profile,
+    );
+
+    this.logger.log(
+      `Historical HN collection considered ${ranked.length} ranked stories across ${rangeDays} days and retained ${stories.length} temporally balanced candidates`,
+    );
+
+    return {
+      stories,
+      consideredStories: ranked.length,
+    };
+  }
+
   async fetchComments(story: HnStory, maxComments: number, maxDepth = 2): Promise<HnComment[]> {
-    const queue = story.kids.map((id) => ({ id, depth: 0 }));
+    const rootKids = story.kids.length
+      ? story.kids
+      : (await this.fetchItem(story.id))?.kids ?? [];
+    const queue = rootKids.map((id) => ({ id, depth: 0 }));
     const comments: HnComment[] = [];
 
     while (queue.length && comments.length < maxComments) {
@@ -123,6 +192,125 @@ export class HackerNewsService {
     }
 
     return comments;
+  }
+
+  private async searchHistoricalStories(
+    startUnix: number,
+    endUnix: number,
+    limit: number,
+  ): Promise<HnStory[]> {
+    const hitsPerPage = 100;
+    const stories: HnStory[] = [];
+
+    for (let page = 0; stories.length < limit; page += 1) {
+      const params = new URLSearchParams({
+        tags: 'story',
+        numericFilters: `created_at_i>=${startUnix},created_at_i<${endUnix}`,
+        hitsPerPage: String(Math.min(hitsPerPage, limit - stories.length)),
+        page: String(page),
+      });
+      const response = await fetch(`${HN_ALGOLIA_URL}/search?${params.toString()}`);
+      if (!response.ok) {
+        throw new ServiceUnavailableException(
+          `Hacker News historical search returned ${response.status}.`,
+        );
+      }
+      const payload = (await response.json()) as AlgoliaSearchResponse;
+      const hits = Array.isArray(payload.hits) ? payload.hits : [];
+      if (!hits.length) break;
+
+      for (const hit of hits) {
+        const story = this.normalizeHistoricalStory(hit, stories.length + 1);
+        if (story) stories.push(story);
+        if (stories.length >= limit) break;
+      }
+
+      if (page + 1 >= (payload.nbPages ?? 1)) break;
+    }
+
+    return stories;
+  }
+
+  private normalizeHistoricalStory(hit: AlgoliaStoryHit, rank: number): HnStory | null {
+    const id = Number(hit.objectID);
+    const title = this.toPlainText(hit.title ?? undefined);
+    const time = hit.created_at_i ?? 0;
+    if (!Number.isInteger(id) || id <= 0 || !title || !time) return null;
+
+    const tags = new Set(hit._tags ?? []);
+    const sources: HnSource[] = ['new'];
+    if (tags.has('ask_hn')) sources.push('ask');
+    if (tags.has('show_hn')) sources.push('show');
+
+    return {
+      id,
+      title,
+      url: hit.url?.trim() || undefined,
+      hnUrl: `${HN_WEB_URL}${id}`,
+      by: hit.author?.trim() || 'unknown',
+      time,
+      score: Math.max(0, hit.points ?? 0),
+      descendants: Math.max(0, hit.num_comments ?? 0),
+      text: this.toPlainText(hit.story_text ?? undefined),
+      kids: [],
+      sources,
+      sourceRanks: Object.fromEntries(sources.map((source) => [source, rank])),
+    };
+  }
+
+  private selectHistoricallyBalancedStories(
+    ranked: HnStory[],
+    candidateLimit: number,
+    startUnix: number,
+    profile: HistoricalCollectionProfile,
+  ): HnStory[] {
+    const selected: HnStory[] = [];
+    const selectedIds = new Set<number>();
+    const dailyCounts = new Map<string, number>();
+    const weeklyCounts = new Map<number, number>();
+    const diversityTarget = Math.max(1, Math.round(candidateLimit * 0.18));
+    const engagementTarget = Math.max(0, candidateLimit - diversityTarget);
+
+    const tryAdd = (story: HnStory) => {
+      if (selectedIds.has(story.id) || selected.length >= candidateLimit) return false;
+      const dayKey = new Date(story.time * 1000).toISOString().slice(0, 10);
+      const weekKey = Math.max(0, Math.floor((story.time - startUnix) / (7 * 24 * 60 * 60)));
+      if ((dailyCounts.get(dayKey) ?? 0) >= profile.dailyCap) return false;
+      if (profile.weeklyCap !== undefined && (weeklyCounts.get(weekKey) ?? 0) >= profile.weeklyCap) {
+        return false;
+      }
+
+      selected.push(story);
+      selectedIds.add(story.id);
+      dailyCounts.set(dayKey, (dailyCounts.get(dayKey) ?? 0) + 1);
+      weeklyCounts.set(weekKey, (weeklyCounts.get(weekKey) ?? 0) + 1);
+      return true;
+    };
+
+    for (const story of ranked) {
+      if (selected.length >= engagementTarget) break;
+      tryAdd(story);
+    }
+
+    let diversityCount = selected.filter((story) =>
+      story.sources.some((source) => source === 'ask' || source === 'show'),
+    ).length;
+    for (const story of ranked) {
+      if (diversityCount >= diversityTarget || selected.length >= candidateLimit) break;
+      if (!story.sources.some((source) => source === 'ask' || source === 'show')) continue;
+      if (tryAdd(story)) diversityCount += 1;
+    }
+
+    for (const story of ranked) {
+      if (selected.length >= candidateLimit) break;
+      tryAdd(story);
+    }
+
+    return selected.sort((a, b) => this.historicalEngagementScore(b) - this.historicalEngagementScore(a));
+  }
+
+  private historicalEngagementScore(story: HnStory): number {
+    return story.score + story.descendants * 2;
   }
 
   private async fetchIdList(source: HnSource): Promise<number[]> {

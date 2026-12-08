@@ -58,6 +58,9 @@ type ThemeCandidate = {
   storyIds: number[];
   issueKeys: string[];
   storyIssues: Array<{ storyId: number; issueKeys: string[] }>;
+  activeDateCount?: number;
+  timeSpanDays?: number;
+  temporalPattern?: 'recurring' | 'concentrated';
 };
 
 type ExternalMarkdownValidation = {
@@ -108,6 +111,27 @@ const DEPTH_PROFILES: Record<ResearchDepth, DepthProfile> = {
     storyAnalysisOutputTokens: 1_800,
     synthesisOutputTokens: 4_800,
     storyAnalysisConcurrency: 3,
+  },
+};
+
+const HISTORICAL_PROFILE_OVERRIDES: Record<
+  7 | 30 | 90,
+  Record<ResearchDepth, Pick<DepthProfile, 'candidateLimit' | 'selectedItemLimit' | 'externalPageLimit'>>
+> = {
+  7: {
+    quick: { candidateLimit: 35, selectedItemLimit: 6, externalPageLimit: 6 },
+    standard: { candidateLimit: 50, selectedItemLimit: 10, externalPageLimit: 10 },
+    deep: { candidateLimit: 65, selectedItemLimit: 14, externalPageLimit: 14 },
+  },
+  30: {
+    quick: { candidateLimit: 55, selectedItemLimit: 8, externalPageLimit: 8 },
+    standard: { candidateLimit: 80, selectedItemLimit: 14, externalPageLimit: 14 },
+    deep: { candidateLimit: 100, selectedItemLimit: 20, externalPageLimit: 20 },
+  },
+  90: {
+    quick: { candidateLimit: 80, selectedItemLimit: 10, externalPageLimit: 10 },
+    standard: { candidateLimit: 120, selectedItemLimit: 18, externalPageLimit: 18 },
+    deep: { candidateLimit: 150, selectedItemLimit: 26, externalPageLimit: 26 },
   },
 };
 
@@ -432,20 +456,35 @@ export class ResearchService {
     const config: HnResearchConfig = {
       sources: dto.sources?.length ? dto.sources : DEFAULT_SOURCES,
       depth: dto.depth ?? 'standard',
+      scope: dto.scope ?? 'current',
+      ...(dto.scope === 'historical'
+        ? { historicalRangeDays: dto.historicalRangeDays ?? 30 }
+        : {}),
       monitorId: dto.monitorId,
     };
-    const profile = DEPTH_PROFILES[config.depth];
+    const profile = this.depthProfile(config);
     const usage: UsageTotals = { calls: 0, inputTokens: 0, outputTokens: 0 };
 
     context.onProgress?.('collecting');
-    const candidates = await this.hn.collectStories(config.sources, profile.candidateLimit);
+    let historicalStoriesConsidered: number | undefined;
+    const candidates = config.scope === 'historical'
+      ? await this.hn
+          .collectHistoricalStories(
+            config.historicalRangeDays ?? 30,
+            profile.candidateLimit,
+          )
+          .then((collection) => {
+            historicalStoriesConsidered = collection.consideredStories;
+            return collection.stories;
+          })
+      : await this.hn.collectStories(config.sources, profile.candidateLimit);
     if (!candidates.length) throw new NotFoundException('Hacker News returned no usable stories.');
 
     context.onProgress?.('triaging');
     const triageResult = await this.triageStories(config, profile, candidates);
     this.addUsage(usage, triageResult.usage);
     this.logger.log(`Triage reviewed ${triageResult.batchCount} candidate batch(es) and nominated ${triageResult.data.length} leads`);
-    const selected = this.selectStories(candidates, triageResult.data, profile);
+    const selected = this.selectStories(candidates, triageResult.data, profile, config);
     if (!selected.length) throw new NotFoundException('The research triage found no stories worth investigating.');
 
     context.onProgress?.('discussing');
@@ -466,7 +505,7 @@ export class ResearchService {
     this.addUsage(usage, processed.usage);
 
     const records = this.buildRecords(selected, commentMap, processed.externalMap, processed.analyses);
-    const themeCandidates = this.buildThemeCandidates(records);
+    const themeCandidates = this.buildThemeCandidates(records, config);
     this.logger.log(
       themeCandidates.length
         ? `Validated theme candidates: ${themeCandidates
@@ -474,10 +513,10 @@ export class ResearchService {
             .join('; ')}`
         : 'Validated theme candidates: none',
     );
-    const synthesized = await this.synthesizeReport(records, profile, themeCandidates);
+    const synthesized = await this.synthesizeReport(records, profile, themeCandidates, config);
     this.addUsage(usage, synthesized.usage);
-    const report = this.filterReport(synthesized.data, records, themeCandidates);
-    const editorial = await this.composeEditorialSnapshot(records, report);
+    const report = this.filterReport(synthesized.data, records, themeCandidates, config);
+    const editorial = await this.composeEditorialSnapshot(records, report, config);
     this.addUsage(usage, editorial.usage);
     report.executiveSummary = editorial.text;
     const externalPagesRequested = records.filter(
@@ -490,9 +529,12 @@ export class ResearchService {
       (item) => item.external.status === 'failed' || item.external.status === 'empty',
     ).length;
     const sourceEnrichmentWarning = this.buildSourceEnrichmentWarning(records, externalPagesRequested);
-    const sourceContributions = this.buildSourceContributionCounts(config.sources, candidates, records);
+    const sourceContributions = config.scope === 'historical'
+      ? undefined
+      : this.buildSourceContributionCounts(config.sources, candidates, records);
     const stats = {
       candidateStories: candidates.length,
+      ...(historicalStoriesConsidered !== undefined ? { historicalStoriesConsidered } : {}),
       selectedStories: records.length,
       opportunityProposals: report.opportunityDiagnostics.synthesisProposals,
       opportunityRejected: report.opportunityDiagnostics.rejected,
@@ -501,7 +543,7 @@ export class ResearchService {
       editorialSnapshotMode: editorial.mode,
       triageBatches: triageResult.batchCount,
       triageNominations: triageResult.data.length,
-      sourceContributions,
+      ...(sourceContributions ? { sourceContributions } : {}),
       commentsAnalyzed: records.reduce((total, item) => total + item.comments.length, 0),
       externalPagesRequested,
       // Keep the legacy field for saved-run/API compatibility. It now means retrieval succeeded,
@@ -524,14 +566,16 @@ export class ResearchService {
       );
     }
 
-    this.logger.log(
-      `Source contribution: ${config.sources
-        .map((source) => {
-          const counts = sourceContributions[source] ?? { candidateStories: 0, investigatedStories: 0 };
-          return `${source} ${counts.candidateStories}->${counts.investigatedStories}`;
-        })
-        .join(', ')}`,
-    );
+    if (sourceContributions) {
+      this.logger.log(
+        `Source contribution: ${config.sources
+          .map((source) => {
+            const counts = sourceContributions[source] ?? { candidateStories: 0, investigatedStories: 0 };
+            return `${source} ${counts.candidateStories}->${counts.investigatedStories}`;
+          })
+          .join(', ')}`,
+      );
+    }
 
     this.logger.log(
       `Research LLM usage: ${usage.calls} call(s), ${usage.inputTokens} input tokens, ${usage.outputTokens} output tokens`,
@@ -553,7 +597,9 @@ export class ResearchService {
     return {
       id: String(saved._id),
       generatedAt: new Date().toISOString(),
-      sourceUrls: config.sources.map((source) => this.hnSourceUrl(source)),
+      sourceUrls: config.scope === 'historical'
+        ? ['https://hn.algolia.com/']
+        : config.sources.map((source) => this.hnSourceUrl(source)),
       plan: config,
       stories: records,
       stats,
@@ -626,6 +672,7 @@ export class ResearchService {
     const candidates = stories.map((story) => ({
       id: story.id,
       title: story.title,
+      submittedAt: new Date(story.time * 1000).toISOString(),
       domain: story.url ? this.domain(story.url) : null,
       hasExternalUrl: Boolean(story.url),
       sources: story.sources,
@@ -636,9 +683,15 @@ export class ResearchService {
       submissionText: this.truncate(story.text, 400),
     }));
 
+    const scopeInstruction = config.scope === 'historical'
+      ? `This run covers the past ${config.historicalRangeDays ?? 30} days. Candidates were ranked across the full period and temporally capped before triage. Favor stories that can help identify developer-relevant signals across the period, including independently recurring subjects and technically important standalone spikes. Do not assume that the candidate set is an exhaustive record of every Hacker News story in the period.`
+      : 'This run is a current Hacker News snapshot. Favor stories that reveal what developers are discussing, sharing, or finding technically important now.';
+
     const prompt = `You are the low-cost triage stage of a Hacker News developer-intelligence research tool.
 
-Decide which current stories deserve deeper research. Do not reproduce the popularity ranking. Favor leads likely to reveal meaningful developer interests: emerging technologies, new tools, technical techniques, architecture shifts, developer problems, recurring frustrations, or broader content opportunities.
+${scopeInstruction}
+
+Decide which stories deserve deeper research. Do not reproduce the popularity ranking. Favor leads likely to reveal meaningful developer interests: emerging technologies, new tools, technical techniques, architecture shifts, developer problems, recurring frustrations, or broader content opportunities.
 
 Rules:
 - Use only supplied Hacker News metadata and submission text. You have NOT read the comments or linked pages yet.
@@ -659,6 +712,7 @@ Return complete JSON only:
 {"selected":[{"storyId":123,"priority":"high|medium|low","investigate":true,"likelyTopics":["topic"],"topicKey":"story-specific-subject","reason":"specific research rationale"}]}
 
 Research depth: ${config.depth}
+Research scope: ${config.scope}${config.scope === 'historical' ? ` · past ${config.historicalRangeDays ?? 30} days` : ''}
 Sources: ${config.sources.join(', ')}
 Candidates:
 ${JSON.stringify(candidates)}`;
@@ -724,6 +778,7 @@ ${JSON.stringify(candidates)}`;
     candidates: HnStory[],
     decisions: TriageDecision[],
     profile: DepthProfile,
+    config: HnResearchConfig,
   ): Array<{ story: HnStory; decision: TriageDecision }> {
     const candidateMap = new Map(candidates.map((story) => [story.id, story]));
     const priorityOrder = { high: 0, medium: 1, low: 2 } as const;
@@ -739,6 +794,14 @@ ${JSON.stringify(candidates)}`;
     const lowEvidenceBudget = Math.max(2, Math.floor(profile.selectedItemLimit / 4));
     const selected: Array<{ story: HnStory; decision: TriageDecision }> = [];
     const selectedStoryIds = new Set<number>();
+    const historicalDayCounts = new Map<string, number>();
+    const historicalWeekCounts = new Map<number, number>();
+    const historicalStartUnix = config.scope === 'historical'
+      ? Math.floor(Date.now() / 1000) - (config.historicalRangeDays ?? 30) * 24 * 60 * 60
+      : undefined;
+    const historicalSelectedCaps = config.scope === 'historical'
+      ? this.historicalSelectedCaps(config.historicalRangeDays ?? 30)
+      : undefined;
 
     for (const original of ranked) {
       if (selected.length >= profile.selectedItemLimit) break;
@@ -746,6 +809,19 @@ ${JSON.stringify(candidates)}`;
 
       const story = candidateMap.get(original.storyId);
       if (!story) continue;
+
+      if (historicalSelectedCaps && historicalStartUnix !== undefined) {
+        const dayKey = new Date(story.time * 1000).toISOString().slice(0, 10);
+        const weekKey = Math.max(
+          0,
+          Math.floor((story.time - historicalStartUnix) / (7 * 24 * 60 * 60)),
+        );
+        if ((historicalDayCounts.get(dayKey) ?? 0) >= historicalSelectedCaps.daily) continue;
+        if (
+          historicalSelectedCaps.weekly !== undefined &&
+          (historicalWeekCounts.get(weekKey) ?? 0) >= historicalSelectedCaps.weekly
+        ) continue;
+      }
 
       // Keep an exploratory slot for early Show/New discoveries, but don't let
       // several near-zero-engagement stories crowd out richer technical leads.
@@ -773,6 +849,15 @@ ${JSON.stringify(candidates)}`;
       if (lowEvidence) lowEvidenceSelected += 1;
       selectedStoryIds.add(story.id);
       selected.push({ story, decision: { ...original, followExternalLink: canFollow } });
+      if (historicalSelectedCaps && historicalStartUnix !== undefined) {
+        const dayKey = new Date(story.time * 1000).toISOString().slice(0, 10);
+        const weekKey = Math.max(
+          0,
+          Math.floor((story.time - historicalStartUnix) / (7 * 24 * 60 * 60)),
+        );
+        historicalDayCounts.set(dayKey, (historicalDayCounts.get(dayKey) ?? 0) + 1);
+        historicalWeekCounts.set(weekKey, (historicalWeekCounts.get(weekKey) ?? 0) + 1);
+      }
     }
     return selected;
   }
@@ -1056,10 +1141,12 @@ ${JSON.stringify(evidence)}`;
     records: ResearchStoryRecord[],
     profile: DepthProfile,
     themeCandidates: ThemeCandidate[],
+    config: HnResearchConfig,
   ): Promise<{ data: z.infer<typeof reportSchema>; usage: UsageTotals }> {
     const evidence = records.map((record) => ({
       storyId: record.story.id,
       title: record.story.title,
+      submittedAt: new Date(record.story.time * 1000).toISOString(),
       independentCommentsAnalyzed: record.comments.filter((comment) =>
         comment.by && comment.by.trim().toLowerCase() !== record.story.by.trim().toLowerCase()).length,
       lowCorroboration: this.isUncorroboratedHnLead(record),
@@ -1087,9 +1174,21 @@ ${JSON.stringify(evidence)}`;
       contentOpportunities: record.analysis.contentOpportunities,
     }));
 
+    const temporalRules = config.scope === 'historical'
+      ? `This is retrospective research across the past ${config.historicalRangeDays ?? 30} days. The candidate set was ranked across the full selected period and balanced with temporal caps, but it is still a selective research sample rather than an exhaustive census of every HN submission.
+
+Historical interpretation rules:
+- Use submittedAt plus the deterministic theme-candidate temporal metadata to distinguish recurrence from concentration.
+- The trends array is for recurring themes spread across meaningfully separate dates. A candidate marked temporalPattern="concentrated" is a short-lived cluster or spike and MUST NOT become a trend.
+- A recurring theme may be described as persistent or recurring only when its supplied temporal metadata supports that wording.
+- A concentrated cluster may still appear as a technology, problem, or standalone signal, but do not call it a sustained trend.
+- Do not claim that a topic is growing, declining, accelerating, or becoming more popular unless the supplied chronological evidence actually establishes that direction.
+- Avoid implying complete coverage of the period. Prefer phrases such as "among the selected high-signal stories" when scope needs qualification.`
+      : 'This is a current cross-sectional snapshot, not historical trend tracking.';
+
     const prompt = `Synthesize a concise Hacker News developer-intelligence report from these already-isolated story analyses.
 
-This is a current cross-sectional snapshot, not historical trend tracking.
+${temporalRules}
 
 Evidence provenance rules:
 - Do NOT choose an evidence-basis label yourself. The backend derives it deterministically from explicit provenance.
@@ -1106,7 +1205,7 @@ Evidence provenance rules:
 - Example: if a JevBench finding mentions the benchmark's sealed-set penalty from the linked page AND an HN commenter's contamination concern, put that story ID in both sourceStoryIds and discussionStoryIds. Do not mark it discussion-only simply because the analytical angle originated in comments.
 
 Critical rules for cross-story themes:
-- The "trends" array represents recurring CURRENT THEMES, not growth over time.
+- The "trends" array represents ${config.scope === 'historical' ? 'recurring themes across the selected historical window' : 'recurring CURRENT THEMES, not growth over time'}.
 - Themes are optional. Returning [] is normal and preferred when selected stories are distinct.
 - Each deterministic theme candidate contains ONE exact canonical topicKey shared by at least two independently analyzed stories, plus the issueKeys those stories raised within that subject family.
 - A trend must copy one supplied topicKey exactly and use exactly that candidate's storyIds. Do not omit supporting stories, add unrelated stories, or broaden the topicKey into a looser umbrella.
@@ -1116,7 +1215,7 @@ Critical rules for cross-story themes:
 - Never claim that something is rising, growing, declining, accelerating, or becoming more popular unless the supplied evidence directly establishes that over time.
 
 Executive-summary rules:
-- If there are no deterministic theme candidates, describe the strongest stories as DISTINCT current signals. Do not pair unrelated stories, call them related, or create a common narrative. Name concrete projects, observed issues, actual engagement and direct attribution; avoid generic statements about developer interest.
+- If there are no eligible recurring theme candidates, describe the strongest stories as DISTINCT ${config.scope === 'historical' ? 'signals from the selected period' : 'current signals'}. Do not pair unrelated stories, call them related, or create a common narrative. Name concrete projects, observed issues, actual engagement and direct attribution; avoid generic statements about developer interest.
 - If theme candidates exist, you may connect stories only through an exact candidate topicKey that also survives as a trend.
 - Describe validated themes neutrally as recurring themes/signals. Do not say they "dominate", are "major", "strongest", or represent broad developer consensus merely because they have more points/comments than other selected stories. Engagement is context, not prevalence.
 - A story can still be important without belonging to a recurring theme.
@@ -1323,7 +1422,7 @@ ${JSON.stringify(evidence)}`;
     };
   }
 
-  private buildThemeCandidates(records: ResearchStoryRecord[]): ThemeCandidate[] {
+  private buildThemeCandidates(records: ResearchStoryRecord[], config: HnResearchConfig): ThemeCandidate[] {
     const recordsByTopicKey = new Map<string, Map<number, ResearchStoryRecord>>();
 
     for (const record of records) {
@@ -1349,6 +1448,19 @@ ${JSON.stringify(evidence)}`;
 
       for (const component of components.filter((items) => items.length >= 2)) {
         component.forEach((record) => acceptedStoryIds.add(record.story.id));
+        const sortedTimes = component.map((record) => record.story.time).sort((a, b) => a - b);
+        const activeDateCount = new Set(
+          sortedTimes.map((time) => new Date(time * 1000).toISOString().slice(0, 10)),
+        ).size;
+        const timeSpanDays = sortedTimes.length > 1
+          ? Math.max(0, Math.round(((sortedTimes.at(-1) ?? sortedTimes[0]) - sortedTimes[0]) / (24 * 60 * 60)))
+          : 0;
+        const temporalPattern = config.scope === 'historical'
+          ? timeSpanDays >= this.historicalTrendSpanThreshold(config.historicalRangeDays ?? 30)
+            ? 'recurring' as const
+            : 'concentrated' as const
+          : undefined;
+
         candidates.push({
           topicKey,
           storyIds: component.map((record) => record.story.id).sort((a, b) => a - b),
@@ -1371,6 +1483,9 @@ ${JSON.stringify(evidence)}`;
               ),
             ].slice(0, 4),
           })),
+          ...(config.scope === 'historical'
+            ? { activeDateCount, timeSpanDays, temporalPattern }
+            : {}),
         });
       }
 
@@ -1531,6 +1646,7 @@ ${JSON.stringify(evidence)}`;
   private async composeEditorialSnapshot(
     records: ResearchStoryRecord[],
     report: ReturnType<ResearchService['filterReport']>,
+    config: HnResearchConfig,
   ): Promise<{ text: string; mode: 'editorial' | 'fallback'; usage: UsageTotals }> {
     const emptyUsage: UsageTotals = { calls: 0, inputTokens: 0, outputTokens: 0 };
     const eligible = records.filter((record) => !this.isUncorroboratedHnLead(record));
@@ -1562,6 +1678,7 @@ ${JSON.stringify(evidence)}`;
         return {
           storyId: record.story.id,
           title: record.story.title,
+          submittedAt: new Date(record.story.time * 1000).toISOString(),
           topic: record.analysis.primaryTopic,
           discussionContext: comments.length ? record.analysis.discussionSummary : '',
           developerProblems: record.analysis.problems,
@@ -1578,15 +1695,23 @@ ${JSON.stringify(evidence)}`;
       .filter((candidate) => Object.values(candidate.evidence).some((parts) =>
         parts.some((part) => part.trim().length >= 18)));
 
-    const fallback = this.buildEditorialSnapshotFallback(records);
+    const fallback = this.buildEditorialSnapshotFallback(records, config);
     if (shortlist.length < 2) {
       return { text: fallback, mode: 'fallback', usage: emptyUsage };
     }
     const prompt = [
-      'Write ONE natural, concise editorial paragraph for a Hacker News research Snapshot.',
+      config.scope === 'historical'
+        ? `Write ONE natural, concise editorial paragraph for Hacker News research covering the past ${config.historicalRangeDays ?? 30} days.`
+        : 'Write ONE natural, concise editorial paragraph for a Hacker News research Snapshot.',
       'Aim for 45–75 words, never more than 90. Prefer two or three sentences. No bullets, headings, lists or filler.',
       'Lead with the most informative observation and use natural transitions for a second related or contrasting topic only when useful.',
       'You may focus on one substantive story or draw on two or three distinct stories. Do not force equal space per story or invent a common trend connecting unrelated topics.',
+      ...(config.scope === 'historical'
+        ? [
+            'Use submittedAt only to describe chronology that is directly supported. Do not imply that the selected stories exhaustively represent every HN discussion in the period.',
+            'If you describe recurrence, it must be supported by validated recurring-theme findings. A cluster from one date is a spike, not a sustained trend.',
+          ]
+        : []),
       'Summarize what the source or discussion revealed, not the fact that a thread existed. Avoid repetitive constructions like "A Hacker News thread about X highlighted".',
       'Other report sections already list headlines, links and engagement metrics. Do not repeat full headlines, scores, comment counts or internal evidence-validation language.',
       'Keep attribution precise: individual comments are opinions, research announcements are not independently verified, and unverified security allegations are not established facts.',
@@ -1684,13 +1809,17 @@ ${JSON.stringify(evidence)}`;
     }
   }
 
-  private buildEditorialSnapshotFallback(records: ResearchStoryRecord[]): string {
+  private buildEditorialSnapshotFallback(records: ResearchStoryRecord[], config: HnResearchConfig): string {
     const ranked = [...records]
       .filter((record) => !this.isUncorroboratedHnLead(record))
       .sort((a, b) => (b.story.score + b.story.descendants * 2) -
         (a.story.score + a.story.descendants * 2))
       .slice(0, 2);
-    if (!ranked.length) return 'No independently supported research findings were available for this snapshot.';
+    if (!ranked.length) {
+      return config.scope === 'historical'
+        ? 'No independently supported research findings were available for the selected historical period.'
+        : 'No independently supported research findings were available for this snapshot.';
+    }
     const concise = (text: string) => text.replace(/\s+/g, ' ')
       .replace(/[.!?]+$/, '').trim().split(/\s+/).slice(0, 19).join(' ');
     return ranked.map((record, index) => {
@@ -2182,6 +2311,7 @@ ${JSON.stringify(evidence)}`;
     report: z.infer<typeof reportSchema>,
     records: ResearchStoryRecord[],
     themeCandidates: ThemeCandidate[],
+    config: HnResearchConfig,
   ) {
     const validIds = new Set(records.map((record) => record.story.id));
     const recordById = new Map(records.map((record) => [record.story.id, record]));
@@ -2276,6 +2406,16 @@ ${JSON.stringify(evidence)}`;
       }))
       .filter((item) => item.storyIds.length >= 2)
       .filter((item) => this.isValidatedTheme(item.topicKey, item.storyIds, themeCandidates))
+      .filter((item) =>
+        config.scope !== 'historical' ||
+        themeCandidates.some(
+          (candidate) =>
+            candidate.topicKey === item.topicKey &&
+            candidate.temporalPattern === 'recurring' &&
+            candidate.storyIds.length === item.storyIds.length &&
+            candidate.storyIds.every((id) => item.storyIds.includes(id)),
+        ),
+      )
       .slice(0, 3);
 
     const synthesizedOpportunities = report.contentOpportunities.map(normalizeItem)
@@ -2559,8 +2699,33 @@ ${JSON.stringify(evidence)}`;
   }
 
   private label(config: HnResearchConfig): string {
+    if (config.scope === 'historical') {
+      return `HN ${config.depth} research · past ${config.historicalRangeDays ?? 30} days`;
+    }
     const sources = config.sources.map((source) => source.toUpperCase()).join(', ');
-    return `HN ${config.depth} research · ${sources}`;
+    return `HN ${config.depth} research · current snapshot · ${sources}`;
+  }
+
+  private depthProfile(config: HnResearchConfig): DepthProfile {
+    const base = DEPTH_PROFILES[config.depth];
+    if (config.scope !== 'historical') return base;
+    const rangeDays = config.historicalRangeDays ?? 30;
+    return {
+      ...base,
+      ...HISTORICAL_PROFILE_OVERRIDES[rangeDays][config.depth],
+    };
+  }
+
+  private historicalSelectedCaps(rangeDays: 7 | 30 | 90): { daily: number; weekly?: number } {
+    if (rangeDays === 7) return { daily: 3 };
+    if (rangeDays === 30) return { daily: 2, weekly: 6 };
+    return { daily: 2, weekly: 4 };
+  }
+
+  private historicalTrendSpanThreshold(rangeDays: 7 | 30 | 90): number {
+    if (rangeDays === 7) return 2;
+    if (rangeDays === 30) return 7;
+    return 21;
   }
 
   private hnSourceUrl(source: HnSource): string {

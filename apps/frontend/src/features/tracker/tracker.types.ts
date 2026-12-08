@@ -1,5 +1,7 @@
 export type HnSource = 'top' | 'new' | 'ask' | 'show';
 export type ResearchDepth = 'quick' | 'standard' | 'deep';
+export type ResearchScope = 'current' | 'historical';
+export type HistoricalRangeDays = 7 | 30 | 90;
 export type MonitorCadence = 'custom-hours' | 'daily' | 'weekly' | 'monthly';
 export type StoryEvidenceBasis =
   | 'source-backed'
@@ -26,6 +28,8 @@ export interface FindingEvidenceProvenance {
 export interface ResearchConfig {
   sources: HnSource[];
   depth: ResearchDepth;
+  scope?: ResearchScope;
+  historicalRangeDays?: HistoricalRangeDays;
   monitorId?: string;
   monitorName?: string;
 }
@@ -117,6 +121,7 @@ export interface ResearchStats {
   opportunityPublished?: number;
   editorialSnapshotMode?: 'editorial' | 'fallback';
   candidateStories: number;
+  historicalStoriesConsidered?: number;
   selectedStories: number;
   sourceContributions?: Partial<
     Record<HnSource, { candidateStories: number; investigatedStories: number }>

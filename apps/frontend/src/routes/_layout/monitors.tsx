@@ -24,8 +24,11 @@ const sourceLabel = (source: HnSource) => {
   return 'Show HN';
 };
 
-const planLabel = (plan: ResearchConfig) =>
-  `${plan.depth[0].toUpperCase()}${plan.depth.slice(1)} · ${plan.sources.map(sourceLabel).join(' + ')}`;
+const planLabel = (plan: ResearchConfig) => {
+  const depth = `${plan.depth[0].toUpperCase()}${plan.depth.slice(1)}`;
+  if (plan.scope === 'historical') return `${depth} · Past ${plan.historicalRangeDays ?? 30} days`;
+  return `${depth} · Current snapshot · ${plan.sources.map(sourceLabel).join(' + ')}`;
+};
 
 function MonitorsPage() {
   const { data: monitors, isLoading } = useMonitorsQuery();

@@ -79,11 +79,15 @@ export const exportAsMarkdown = (result: ResearchResult) => {
     '# Hacker News intelligence report',
     '',
     `- **Depth:** ${plan.depth}`,
-    `- **Sources:** ${plan.sources.map(sourceLabel).join(', ')}`,
+    `- **Research scope:** ${plan.scope === 'historical' ? `Past ${plan.historicalRangeDays ?? 30} days` : 'Current snapshot'}`,
+    ...(plan.scope === 'historical' ? [] : [`- **Sources:** ${plan.sources.map(sourceLabel).join(', ')}`]),
     `- **Generated:** ${new Date(generatedAt).toLocaleString()}`,
+    ...(stats.historicalStoriesConsidered
+      ? [`- **Historical stories ranked before temporal balancing:** ${stats.historicalStoriesConsidered}`]
+      : []),
     `- **Candidate stories:** ${stats.candidateStories}`,
     `- **Stories investigated:** ${stats.selectedStories}`,
-    ...(sourceContributionText
+    ...(plan.scope !== 'historical' && sourceContributionText
       ? [
           `- **Source contribution:** ${sourceContributionText}`,
           '- **Source attribution:** overlapping stories are counted once under the selected feed where they rank highest',
