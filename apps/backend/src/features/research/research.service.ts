@@ -2375,10 +2375,12 @@ ${JSON.stringify(evidence)}`;
           .test(part);
       const suitable = passages
         .filter((part) => part.length >= 15 && part.length <= 280)
-        // A question inferred by per-story analysis needs an actual matching
-        // question in the discussion, not an unrelated question plus topic
-        // names appearing in another sentence of the same comment.
-        .filter((part) => !requireQuestion || /\?\s*$/.test(part))
+        // Per-story analysis sometimes phrases an explicit complaint as a
+        // question. Accept the original statement only when it directly
+        // describes a missing capability or constraint. Merely naming the
+        // same tools elsewhere in a comment cannot support a new question.
+        .filter((part) => !requireQuestion || /\?\s*$/.test(part) ||
+          /\b(?:I|we)\s+(?:(?:am|are)\s+)?(?:missing|cannot|can't|need|lack|unable)\b|\b(?:there\s+is\s+)?no\s+(?:option|way|ability)\s+to\b/i.test(part))
         .filter(describesFriction)
         .filter((part) => desired.filter((token) => terms(part).includes(token)).length >= minimumSupport)
         .sort((a, b) => a.length - b.length)
@@ -2444,8 +2446,10 @@ ${JSON.stringify(evidence)}`;
                 : 'Check the reported behavior against the primary source and investigate practical implications.';
         const angle = storageFriction
           ? 'A commenter reports missing controls for the model installation directory. Compare documented storage paths, disk-space constraints, and available workarounds.'
-          : lead.kind === 'question'
-            ? 'A commenter asks about ' + focus + '. ' + investigation
+          : comment && lead.kind === 'question' && !/\?\s*$/.test(quote)
+            ? 'A commenter reports: ' + quote.replace(/[.!?]+$/, '') + '. ' + investigation
+            : lead.kind === 'question'
+              ? 'A commenter asks about ' + focus + '. ' + investigation
             : lead.kind === 'problem'
               ? 'A commenter reports ' + phrase.charAt(0).toLowerCase() + phrase.slice(1) +
                 '. ' + investigation

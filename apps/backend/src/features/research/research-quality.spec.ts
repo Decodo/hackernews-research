@@ -3,6 +3,7 @@ import type { ResearchStoryRecord, HnStory, TriageDecision } from '../hacker-new
 
 const service = new ResearchService({} as any, {} as any, {} as any, {} as any);
 const methods = service as any;
+const currentConfig = { scope: 'current' as const, depth: 'standard' as const, sources: ['top' as const] };
 
 function lead(
   id: number, title: string, primaryTopic: string, topicKey: string,
@@ -43,7 +44,7 @@ describe('HN independent theme validation', () => {
     ];
     const records = labels.map(([title, topic], i) =>
       lead(5000 + i, title, topic, 'typed-decision-models'));
-    expect(methods.buildThemeCandidates(records)).toEqual([]);
+    expect(methods.buildThemeCandidates(records, currentConfig)).toEqual([]);
   });
 
   it('recognizes genuinely related typed decision model stories', () => {
@@ -51,7 +52,7 @@ describe('HN independent theme validation', () => {
       lead(1, 'Jev typed decision model for classification', 'Jev typed decision models', 'typed-decision-models'),
       lead(2, 'JevBench benchmark for typed decision models', 'Typed decision models in JevBench', 'typed-decision-models'),
     ];
-    expect(methods.buildThemeCandidates(records)).toEqual([
+    expect(methods.buildThemeCandidates(records, currentConfig)).toEqual([
       expect.objectContaining({ topicKey: 'typed-decision-models', storyIds: [1, 2] }),
     ]);
   });
@@ -61,7 +62,7 @@ describe('HN independent theme validation', () => {
       lead(3, 'Freedraw collaborative canvas app', 'Freedraw collaboration', 'design-collaboration'),
       lead(4, 'Rete-based rules engine for routing', 'Rules engine', 'design-collaboration'),
     ];
-    expect(methods.buildThemeCandidates(records)).toEqual([]);
+    expect(methods.buildThemeCandidates(records, currentConfig)).toEqual([]);
   });
 });
 
@@ -78,7 +79,7 @@ describe('HN selection is evidence-aware, not a fixed feed quota', () => {
     })) as TriageDecision[];
     const selected = methods.selectStories(candidates, decisions, {
       selectedItemLimit: 16, externalPageLimit: 16, excludeZeroCommentHnOnly: false,
-    });
+    }, currentConfig);
     expect(selected).toHaveLength(2);
     expect(selected.some((r: { story: HnStory }) => r.story.id === 12)).toBe(true);
   });
@@ -500,6 +501,8 @@ describe('Follow-up: recovered research opportunities', () => {
     expect(recovered).toHaveLength(1);
     expect(recovered[0].title).toContain('installation directory');
     expect(recovered[0].evidenceProvenance.discussionStoryIds).toEqual([201]);
+    expect(recovered[0].angle).toMatch(/^A commenter reports:/);
+    expect(recovered[0].angle).not.toMatch(/a commenter asks/i);
     expect(methods.opportunityHasGroundedQuote(recovered[0], [hob])).toBe(true);
   });
 
@@ -584,6 +587,7 @@ describe('Follow-up: stronger editorial summaries and selection', () => {
       stories.map((item) => item.story),
       stories.map((item) => item.triage),
       { selectedItemLimit: 16, externalPageLimit: 16, excludeZeroCommentHnOnly: false },
+      currentConfig,
     );
     expect(selected.filter((item: any) =>
       item.story.score < 10 && item.story.descendants < 10)).toHaveLength(4);
