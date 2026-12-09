@@ -482,10 +482,16 @@ export class ResearchService {
     if (!candidates.length) throw new NotFoundException('Hacker News returned no usable stories.');
 
     context.onProgress?.('triaging');
-    const triageResult = await this.triageStories(config, profile, candidates);
+    const triageResult = await this.triageStories(config, profile, candidates, historicalWindow?.startUnix);
     this.addUsage(usage, triageResult.usage);
     this.logger.log(`Triage reviewed ${triageResult.batchCount} candidate batch(es) and nominated ${triageResult.data.length} leads`);
-    const selected = this.selectStories(candidates, triageResult.data, profile, config);
+    const selected = this.selectStories(candidates, triageResult.data, profile, config, historicalWindow?.startUnix);
+    if (historicalWindow) {
+      const investigatedWeeks = new Set(selected.map(({ story }) =>
+        Math.max(0, Math.floor((story.time - historicalWindow.startUnix) / (7 * 86400)))));
+      const possibleWeeks = Math.ceil((config.historicalRangeDays ?? 30) / 7);
+      this.logger.log(`Historical shortlist spans ${investigatedWeeks.size}/${possibleWeeks} date slices`);
+    }
     if (!selected.length) throw new NotFoundException('The research triage found no stories worth investigating.');
 
     context.onProgress?.('discussing');
@@ -645,14 +651,20 @@ export class ResearchService {
     config: HnResearchConfig,
     profile: DepthProfile,
     stories: HnStory[],
+    historicalStartUnix?: number,
   ): Promise<{ data: TriageDecision[]; usage: UsageTotals; batchCount: number }> {
     // A 100-story prompt encouraged extreme under-selection (4 Deep leads).
-    // The collector already interleaves HN feeds; contiguous batches preserve
-    // mixed-source consideration without imposing final per-feed quotas.
-    const batchSize = config.depth === 'deep' ? 25 : config.depth === 'standard' ? 30 : 30;
+    // Current feeds keep their mixed-source ordering. Historical candidates
+    // are interleaved by seven-day period before batching so every batch sees
+    // different dates rather than only the globally highest-engagement weeks.
+    const triageOrder = config.scope === 'historical'
+      ? this.interleaveHistoricalWeeks(stories, (story) => story.time,
+          historicalStartUnix ?? Math.floor(Date.now() / 1000) - (config.historicalRangeDays ?? 30) * 86400)
+      : stories;
+    const batchSize = config.depth === 'deep' ? 25 : 30;
     const batches: HnStory[][] = [];
-    for (let offset = 0; offset < stories.length; offset += batchSize) {
-      batches.push(stories.slice(offset, offset + batchSize));
+    for (let offset = 0; offset < triageOrder.length; offset += batchSize) {
+      batches.push(triageOrder.slice(offset, offset + batchSize));
     }
     const perBatchLimit = Math.min(
       profile.selectedItemLimit,
@@ -784,11 +796,35 @@ ${JSON.stringify(candidates)}`;
     return [...byStoryId.values()];
   }
 
+  private interleaveHistoricalWeeks<T>(
+    items: T[],
+    getTimestamp: (item: T) => number,
+    startUnix: number,
+  ): T[] {
+    const byWeek = new Map<number, T[]>();
+    for (const item of items) {
+      const index = Math.max(0, Math.floor((getTimestamp(item) - startUnix) / (7 * 86400)));
+      const bucket = byWeek.get(index) ?? [];
+      bucket.push(item);
+      byWeek.set(index, bucket);
+    }
+    const weeks = [...byWeek.keys()].sort((a, b) => a - b);
+    const result: T[] = [];
+    for (let layer = 0; result.length < items.length; layer += 1) {
+      for (const week of weeks) {
+        const item = byWeek.get(week)?.[layer];
+        if (item !== undefined) result.push(item);
+      }
+    }
+    return result;
+  }
+
   private selectStories(
     candidates: HnStory[],
     decisions: TriageDecision[],
     profile: DepthProfile,
     config: HnResearchConfig,
+    historicalStartUnix?: number,
   ): Array<{ story: HnStory; decision: TriageDecision }> {
     const candidateMap = new Map(candidates.map((story) => [story.id, story]));
     const priorityOrder = { high: 0, medium: 1, low: 2 } as const;
@@ -806,25 +842,33 @@ ${JSON.stringify(candidates)}`;
     const selectedStoryIds = new Set<number>();
     const historicalDayCounts = new Map<string, number>();
     const historicalWeekCounts = new Map<number, number>();
-    const historicalStartUnix = config.scope === 'historical'
-      ? Math.floor(Date.now() / 1000) - (config.historicalRangeDays ?? 30) * 24 * 60 * 60
+    const selectedStartUnix = config.scope === 'historical'
+      ? historicalStartUnix ?? Math.floor(Date.now() / 1000) - (config.historicalRangeDays ?? 30) * 24 * 60 * 60
       : undefined;
+    const ordered = selectedStartUnix === undefined ? ranked
+      : (['high', 'medium', 'low'] as const).flatMap((priority) =>
+          this.interleaveHistoricalWeeks(
+            ranked.filter((decision) => decision.priority === priority),
+            (decision) => candidateMap.get(decision.storyId)?.time ?? selectedStartUnix,
+            selectedStartUnix,
+          ),
+        );
     const historicalSelectedCaps = config.scope === 'historical'
       ? this.historicalSelectedCaps(config.historicalRangeDays ?? 30)
       : undefined;
 
-    for (const original of ranked) {
+    for (const original of ordered) {
       if (selected.length >= profile.selectedItemLimit) break;
       if (selectedStoryIds.has(original.storyId)) continue;
 
       const story = candidateMap.get(original.storyId);
       if (!story) continue;
 
-      if (historicalSelectedCaps && historicalStartUnix !== undefined) {
+      if (historicalSelectedCaps && selectedStartUnix !== undefined) {
         const dayKey = new Date(story.time * 1000).toISOString().slice(0, 10);
         const weekKey = Math.max(
           0,
-          Math.floor((story.time - historicalStartUnix) / (7 * 24 * 60 * 60)),
+          Math.floor((story.time - selectedStartUnix) / (7 * 24 * 60 * 60)),
         );
         if ((historicalDayCounts.get(dayKey) ?? 0) >= historicalSelectedCaps.daily) continue;
         if (
@@ -859,11 +903,11 @@ ${JSON.stringify(candidates)}`;
       if (lowEvidence) lowEvidenceSelected += 1;
       selectedStoryIds.add(story.id);
       selected.push({ story, decision: { ...original, followExternalLink: canFollow } });
-      if (historicalSelectedCaps && historicalStartUnix !== undefined) {
+      if (historicalSelectedCaps && selectedStartUnix !== undefined) {
         const dayKey = new Date(story.time * 1000).toISOString().slice(0, 10);
         const weekKey = Math.max(
           0,
-          Math.floor((story.time - historicalStartUnix) / (7 * 24 * 60 * 60)),
+          Math.floor((story.time - selectedStartUnix) / (7 * 24 * 60 * 60)),
         );
         historicalDayCounts.set(dayKey, (historicalDayCounts.get(dayKey) ?? 0) + 1);
         historicalWeekCounts.set(weekKey, (historicalWeekCounts.get(weekKey) ?? 0) + 1);

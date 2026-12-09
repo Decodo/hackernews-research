@@ -136,11 +136,21 @@ export class HackerNewsService {
     const profile = HISTORICAL_COLLECTION_PROFILES[rangeDays];
     const endUnix = Math.floor(Date.now() / 1000);
     const startUnix = endUnix - rangeDays * 24 * 60 * 60;
-    const ranked = (await this.searchHistoricalStories(
-      startUnix,
-      endUnix,
-      profile.considerationLimit,
-    ))
+    // Pull a bounded set of top stories from EVERY seven-day segment rather than
+    // searching the whole period for its globally highest-ranked stories first.
+    // A global top-N can omit quiet weeks before temporal caps get a chance to act.
+    const windows = this.historicalSearchWindows(startUnix, endUnix, profile.considerationLimit);
+    const windowsResults = await mapWithConcurrency(windows, 3, (window) =>
+      this.searchHistoricalStories(window.startUnix, window.endUnix, window.limit),
+    );
+    const byId = new Map<number, HnStory>();
+    for (const story of windowsResults.flat()) {
+      const existing = byId.get(story.id);
+      if (!existing || this.historicalEngagementScore(story) > this.historicalEngagementScore(existing)) {
+        byId.set(story.id, story);
+      }
+    }
+    const ranked = [...byId.values()]
       .sort((a, b) => this.historicalEngagementScore(b) - this.historicalEngagementScore(a) || b.time - a.time)
       .slice(0, profile.considerationLimit);
     const stories = this.selectHistoricallyBalancedStories(
@@ -150,8 +160,10 @@ export class HackerNewsService {
       profile,
     );
 
+    const candidateWeeks = new Set(stories.map((story) =>
+      Math.max(0, Math.floor((story.time - startUnix) / (7 * 86400)))));
     this.logger.log(
-      `Historical HN collection considered ${ranked.length} ranked stories across ${rangeDays} days and retained ${stories.length} temporally balanced candidates`,
+      `Historical HN collection considered ${ranked.length} ranked stories across ${windows.length} date slices (${rangeDays} days) and retained ${stories.length} candidates spanning ${candidateWeeks.size}/${windows.length} slices`,
     );
 
     return {
@@ -160,6 +172,22 @@ export class HackerNewsService {
       windowStartUnix: startUnix,
       windowEndUnix: endUnix,
     };
+  }
+
+  private historicalSearchWindows(
+    startUnix: number,
+    endUnix: number,
+    considerationLimit: number,
+  ): Array<{ startUnix: number; endUnix: number; limit: number }> {
+    const weekSeconds = 7 * 24 * 60 * 60;
+    const numberOfWindows = Math.max(1, Math.ceil((endUnix - startUnix) / weekSeconds));
+    const baseLimit = Math.floor(considerationLimit / numberOfWindows);
+    const remainder = considerationLimit % numberOfWindows;
+    return Array.from({ length: numberOfWindows }, (_, index) => ({
+      startUnix: startUnix + index * weekSeconds,
+      endUnix: Math.min(endUnix, startUnix + (index + 1) * weekSeconds),
+      limit: baseLimit + (index < remainder ? 1 : 0),
+    }));
   }
 
   async fetchComments(story: HnStory, maxComments: number, maxDepth = 2): Promise<HnComment[]> {
@@ -290,6 +318,21 @@ export class HackerNewsService {
       weeklyCounts.set(weekKey, (weeklyCounts.get(weekKey) ?? 0) + 1);
       return true;
     };
+
+    // Seed at most one credible discovery candidate from each populated week.
+    // The rest still compete on engagement, and the final LLM shortlist can
+    // reject weak stories. This is candidate diversity, not a story quota.
+    if (profile.weeklyCap !== undefined) {
+      const bestByWeek = new Map<number, HnStory>();
+      for (const story of ranked) {
+        const weekKey = Math.max(0, Math.floor((story.time - startUnix) / (7 * 24 * 60 * 60)));
+        if (!bestByWeek.has(weekKey)) bestByWeek.set(weekKey, story);
+      }
+      for (const weekKey of [...bestByWeek.keys()].sort((a, b) => a - b)) {
+        const story = bestByWeek.get(weekKey);
+        if (story) tryAdd(story);
+      }
+    }
 
     for (const story of ranked) {
       if (selected.length >= engagementTarget) break;

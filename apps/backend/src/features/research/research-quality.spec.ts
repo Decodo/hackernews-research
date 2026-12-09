@@ -1205,3 +1205,66 @@ describe('Editorial research Snapshot: one evidence-grounded paragraph', () => {
     } finally { spy.mockRestore(); }
   });
 });
+
+describe('Historical triage diversity', () => {
+  const DAY = 86400;
+  const start = Date.UTC(2026, 8, 10) / 1000;
+  const historical = { scope: 'historical' as const, historicalRangeDays: 90 as const,
+    depth: 'standard' as const, sources: ['top' as const] };
+
+  function sampleStory(id: number, week: number, score: number): HnStory {
+    const item = lead(id, `Useful technical story ${id}`, 'Technical investigation', `topic-${id}`, [], score, 25).story;
+    item.time = start + (week * 7 + 1) * DAY;
+    return item;
+  }
+
+  it('interleaves weekly candidates before sending them to triage batches', async () => {
+    const candidates = Array.from({ length: 60 }, (_, index) =>
+      sampleStory(10000 + index, Math.floor(index / 15), 1000 - index));
+    const observed: HnStory[][] = [];
+    const mock = jest.spyOn(methods, 'triageStoryBatch').mockImplementation(async (
+      _config: unknown, _profile: unknown, batch: HnStory[],
+    ) => {
+      observed.push(batch);
+      return { data: [], usage: { calls: 1, inputTokens: 0, outputTokens: 0 } };
+    });
+    try {
+      await methods.triageStories(historical, { selectedItemLimit: 18 }, candidates, start);
+      expect(observed).toHaveLength(2);
+      expect(observed[0]).toHaveLength(30);
+      const weeksInFirst = new Set(observed[0].map((s) => Math.floor((s.time - start) / (7 * DAY))));
+      expect(weeksInFirst.size).toBe(4);
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
+  it('preserves priority while spreading shortlisted investigations across nominated weeks', () => {
+    const candidates = [
+      sampleStory(201, 12, 2000), sampleStory(202, 12, 1990),
+      sampleStory(203, 11, 1000), sampleStory(204, 4, 500),
+      sampleStory(205, 2, 250), sampleStory(206, 0, 100),
+    ];
+    const decisions = candidates.map((s) => ({
+      storyId: s.id, investigate: true, priority: s.id === 205 || s.id === 206 ? 'medium' : 'high',
+      followExternalLink: false, likelyTopics: [], topicKey: String(s.id), reason: 'relevant',
+    })) as TriageDecision[];
+    const selected = methods.selectStories(candidates, decisions, {
+      selectedItemLimit: 3, externalPageLimit: 3, excludeZeroCommentHnOnly: false,
+    }, historical, start);
+    expect(selected.map((s: { story: HnStory }) => s.story.id)).toEqual([204, 203, 201]);
+    // The equal-priority second story from week 12 must not displace another nominated week.
+  });
+
+  it('does not change the score-based ordering of the current-snapshot workflow', () => {
+    const candidates = [sampleStory(301, 12, 2000), sampleStory(302, 11, 1000), sampleStory(303, 2, 100)];
+    const decisions = candidates.map((s) => ({
+      storyId: s.id, investigate: true, priority: 'high', followExternalLink: false,
+      likelyTopics: [], topicKey: String(s.id), reason: 'relevant',
+    })) as TriageDecision[];
+    const selected = methods.selectStories(candidates, decisions, {
+      selectedItemLimit: 2, externalPageLimit: 2, excludeZeroCommentHnOnly: false,
+    }, { scope: 'current', depth: 'standard', sources: ['top'] });
+    expect(selected.map((s: { story: HnStory }) => s.story.id)).toEqual([301, 302]);
+  });
+});
