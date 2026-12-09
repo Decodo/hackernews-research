@@ -38,6 +38,8 @@ type AlgoliaSearchResponse = {
 export type HistoricalCollectionResult = {
   stories: HnStory[];
   consideredStories: number;
+  windowStartUnix: number;
+  windowEndUnix: number;
 };
 
 type HistoricalCollectionProfile = {
@@ -155,6 +157,8 @@ export class HackerNewsService {
     return {
       stories,
       consideredStories: ranked.length,
+      windowStartUnix: startUnix,
+      windowEndUnix: endUnix,
     };
   }
 

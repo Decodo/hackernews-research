@@ -112,7 +112,17 @@ export interface SourceEnrichmentWarning {
   requestedPages: number;
 }
 
+export interface HistoricalCoverage {
+  windowStart: string;
+  windowEnd: string;
+  firstInvestigated: string | null;
+  lastInvestigated: string | null;
+  calendarDatesRepresented: number;
+  segments: Array<{ firstDay: number; lastDay: number; investigatedStories: number }>;
+}
+
 export interface ResearchStats {
+  historicalCoverage?: HistoricalCoverage;
   triageBatches?: number;
   triageNominations?: number;
   opportunityProposals?: number;

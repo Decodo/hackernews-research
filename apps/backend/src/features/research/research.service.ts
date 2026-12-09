@@ -2,6 +2,7 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
 import { DecodoService } from '../decodo/decodo.service';
 import { HackerNewsService } from '../hacker-news/hacker-news.service';
+import { buildHistoricalCoverage } from '../hacker-news/historical-coverage';
 import type {
   ExternalPageResult,
   HnComment,
@@ -469,18 +470,15 @@ export class ResearchService {
     const usage: UsageTotals = { calls: 0, inputTokens: 0, outputTokens: 0 };
 
     context.onProgress?.('collecting');
-    let historicalStoriesConsidered: number | undefined;
-    const candidates = config.scope === 'historical'
-      ? await this.hn
-          .collectHistoricalStories(
-            config.historicalRangeDays ?? 30,
-            profile.candidateLimit,
-          )
-          .then((collection) => {
-            historicalStoriesConsidered = collection.consideredStories;
-            return collection.stories;
-          })
-      : await this.hn.collectStories(config.sources, profile.candidateLimit);
+    const historicalCollection = config.scope === 'historical'
+      ? await this.hn.collectHistoricalStories(config.historicalRangeDays ?? 30, profile.candidateLimit)
+      : undefined;
+    const historicalStoriesConsidered = historicalCollection?.consideredStories;
+    const historicalWindow = historicalCollection
+      ? { startUnix: historicalCollection.windowStartUnix, endUnix: historicalCollection.windowEndUnix }
+      : undefined;
+    const candidates = historicalCollection?.stories
+      ?? await this.hn.collectStories(config.sources, profile.candidateLimit);
     if (!candidates.length) throw new NotFoundException('Hacker News returned no usable stories.');
 
     context.onProgress?.('triaging');
@@ -535,8 +533,17 @@ export class ResearchService {
     const sourceContributions = config.scope === 'historical'
       ? undefined
       : this.buildSourceContributionCounts(config.sources, candidates, records);
+    const historicalCoverage = config.scope === 'historical' && historicalWindow
+      ? buildHistoricalCoverage(
+          config.historicalRangeDays ?? 30,
+          historicalWindow.startUnix,
+          historicalWindow.endUnix,
+          records.map((record) => record.story),
+        )
+      : undefined;
     const stats = {
       candidateStories: candidates.length,
+      ...(historicalCoverage ? { historicalCoverage } : {}),
       ...(historicalStoriesConsidered !== undefined ? { historicalStoriesConsidered } : {}),
       selectedStories: records.length,
       opportunityProposals: report.opportunityDiagnostics.synthesisProposals,

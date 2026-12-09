@@ -141,6 +141,32 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
         </div>
       )}
 
+      {plan.scope === 'historical' && stats.historicalCoverage && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Historical research coverage</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              UTC window: {stats.historicalCoverage.windowStart.slice(0, 10)} to {stats.historicalCoverage.windowEnd.slice(0, 10)} (end exclusive).
+              {' '}Investigated submissions span {stats.historicalCoverage.firstInvestigated?.slice(0, 10) ?? 'no date'} to {stats.historicalCoverage.lastInvestigated?.slice(0, 10) ?? 'no date'},
+              {' '}on {stats.historicalCoverage.calendarDatesRepresented} calendar dates.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {stats.historicalCoverage.segments.map((segment) => (
+                <div key={segment.firstDay} className="rounded-md border border-border px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Days {segment.firstDay}–{segment.lastDay}</p>
+                  <p className="text-sm font-semibold">{segment.investigatedStories} stories</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] leading-4 text-muted-foreground">
+              Segments run from the oldest to the newest part of the selected window. Counts show the investigated sample, not all Hacker News activity or growth in a topic.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="pb-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Research summary</div>
@@ -333,7 +359,9 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
                     <Badge variant="outline" className="text-[10px] font-normal">{leadEvidenceLabel(record)}</Badge>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {record.story.score} points · {record.story.descendants} comments · {externalStatusLabel(record)}
+                    {record.story.score} points · {record.story.descendants} comments
+                    {plan.scope === 'historical' && record.story.time > 0 ? ` · Submitted ${new Date(record.story.time * 1000).toISOString().slice(0, 10)} UTC` : ''}
+                    {' · '}{externalStatusLabel(record)}
                   </p>
                   {record.external.status === 'unusable' && record.external.usabilityReason && (
                     <p className="mt-1 text-xs text-muted-foreground">Source note: {record.external.usabilityReason}</p>

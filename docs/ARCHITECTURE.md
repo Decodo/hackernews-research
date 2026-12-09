@@ -34,6 +34,10 @@ The current version uses Hacker News as the discovery and discussion layer, Deco
 
 A normal Quick run therefore uses one triage call, up to five compact story-analysis calls, and one synthesis call. Quick mode also excludes HN-native stories with no external URL and zero comments so its limited investigation slots stay evidence-dense. Malformed structured output can trigger one retry for the affected stage.
 
+## Historical coverage in reports
+
+Historical discovery records the exact UTC search window and the investigated submission dates. Completed reports and Markdown exports show the oldest and newest selected submissions, the number of distinct UTC calendar dates represented, and investigated-story counts for consecutive seven-day segments (oldest first). This makes it possible to evaluate how broadly a run samples a 7-, 30-, or 90-day period. These are **sampling diagnostics**, not claims that Hacker News activity or a technical subject increased or decreased over the period. The current-snapshot workflow and older saved reports without these fields continue to work unchanged.
+
 ## Research depth
 
 The current version defaults are intentionally easy to tune:
