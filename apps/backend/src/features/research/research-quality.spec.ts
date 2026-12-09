@@ -412,6 +412,49 @@ describe('Historical recovery: precise content opportunity support', () => {
   });
 });
 
+describe('Historical recovery: question and outcome specificity', () => {
+  it('does not turn interest in celld and workerd into an unasked integration question', () => {
+    const story = lead(8201, 'Cloudflare acquires Deno', 'Cloudflare runtimes', 'cloudflare-deno');
+    story.analysis.questions = ["How exactly will celld's model be integrated with workerd?"];
+    story.comments = [{ id: 82011, by: 'reader', depth: 0,
+      text: 'What does Cloudflare stand to gain from commodizing Workers?I will say I have been eyeing workerd and celld with interest.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('retains a comment that actually asks a matching technical question', () => {
+    const story = lead(8202, 'Cloudflare acquires Deno', 'Cloudflare runtimes', 'cloudflare-deno');
+    story.analysis.questions = ['How exactly will celld be integrated with workerd?'];
+    story.comments = [{ id: 82021, by: 'reader', depth: 0,
+      text: 'How can we integrate celld with workerd?That is the remaining design question.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].evidenceQuote).toBe('How can we integrate celld with workerd?');
+  });
+
+  it('does not invent work-performance impact from a personal mental-health account', () => {
+    const story = lead(8203, 'Tell HN: Ten years ago I asked HN for help', 'Personal account', 'mental-health');
+    story.analysis.problems = ['Mental health issues like burnout can affect work performance'];
+    story.comments = [{ id: 82031, by: 'reader', depth: 0,
+      text: 'Especially the struggles finding help with mental health issues.During my time in university, I struggled each fall with a seasonal down and thought that was normal.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('uses a workplace-relevant investigation angle for a directly supported burnout concern', () => {
+    const story = lead(8204, 'Ask HN: Developer burnout', 'Workplace burnout', 'developer-burnout');
+    story.analysis.problems = ['Burnout at work is reducing my job performance'];
+    story.comments = [{ id: 82041, by: 'reader', depth: 0,
+      text: 'Burnout at work is reducing my job performance and making it hard to review code.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].angle).toContain('individual account');
+    expect(results[0].angle).not.toContain('measurement methodology');
+  });
+});
+
 describe('Narrative summary and claim attribution', () => {
   it('describes the actual technical debate, not just story titles', () => {
     const story = lead(61, 'The Mythical Man-Month in the Age of AI',

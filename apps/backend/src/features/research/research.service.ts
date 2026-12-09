@@ -2356,11 +2356,13 @@ ${JSON.stringify(evidence)}`;
       return [...new Set(words.filter((word) => word.length >= 5 &&
         !stop.has(word)).map((word) => word.slice(0, 6)))];
     };
-    const excerpt = (rawText: string, desired: string[]): string | null => {
-      // Match an issue inside one passage. Two words scattered across an
-      // unrelated multi-topic comment aren't sufficient evidence.
+    const excerpt = (
+      rawText: string, desired: string[], requireQuestion = false,
+    ): string | null => {
+      // Many HN comments concatenate sentences without whitespace. Keep
+      // adjacent but unrelated questions and statements as separate evidence.
       const passages = rawText.replace(/<[^>]*>/g, ' ')
-        .split(/(?<=[.!?])\s+|[\r\n]+/)
+        .split(/(?<=[.!?])\s+|(?<=[!?])(?=[A-Z])|[\r\n]+/)
         .map((part) => part.replace(/\s+/g, ' ').trim())
         .filter(Boolean);
       // The old two-token threshold allowed a broad mathematical observation
@@ -2373,6 +2375,10 @@ ${JSON.stringify(evidence)}`;
           .test(part);
       const suitable = passages
         .filter((part) => part.length >= 15 && part.length <= 280)
+        // A question inferred by per-story analysis needs an actual matching
+        // question in the discussion, not an unrelated question plus topic
+        // names appearing in another sentence of the same comment.
+        .filter((part) => !requireQuestion || /\?\s*$/.test(part))
         .filter(describesFriction)
         .filter((part) => desired.filter((token) => terms(part).includes(token)).length >= minimumSupport)
         .sort((a, b) => a.length - b.length)
@@ -2396,16 +2402,22 @@ ${JSON.stringify(evidence)}`;
         if (desired.length < 2) continue;
         const comment = record.comments.find((item) =>
           (!item.by || item.by.trim().toLowerCase() !== record.story.by.trim().toLowerCase()) &&
-          excerpt(item.text, desired) !== null);
+          excerpt(item.text, desired, lead.kind === 'question') !== null);
         const submissionQuote = !comment && /^ask hn:/i.test(record.story.title)
           ? [record.story.text ?? '', record.story.title]
               .map((text) => excerpt(text, desired)).find((text) => text !== null)
           : null;
         if (!comment && !submissionQuote) continue;
-        const quote = comment ? excerpt(comment.text, desired) : submissionQuote;
+        const quote = comment
+          ? excerpt(comment.text, desired, lead.kind === 'question')
+          : submissionQuote;
         if (!quote) continue;
 
         const phrase = lead.text.replace(/\s+/g, ' ').replace(/[.!?]+$/, '').trim();
+        // A personal account of mental-health difficulty alone doesn't
+        // substantiate an additional claim about workplace performance.
+        if (/\b(?:work(?:place)? performance|job performance|productivity at work|career progression)\b/i.test(phrase) &&
+          !/\b(?:work|workplace|job|career|productivity|performance)\b/i.test(quote)) continue;
         const storageFriction = lead.kind === 'problem' &&
           /\b(?:models?|local ai)\b/i.test(phrase + ' ' + record.story.title) &&
           /\b(?:install(?:ation)?|storage|directory|partition|cleanup)\b/i.test(phrase);
@@ -2419,8 +2431,10 @@ ${JSON.stringify(evidence)}`;
         // Recovery is a research lead, not a validated fix. Choose the
         // follow-up according to the observed friction instead of appending
         // the same generic "limitations and workarounds" boilerplate.
-        const investigation = /\b(?:benchmark|comparison|speed|inference|latency|performance|reasoning)\b/i.test(phrase)
-          ? 'Check the measurement methodology, affected configurations, and comparable results.'
+        const investigation = /\b(?:mental health|burnout|work-life balance|career|unemployment|job market|workplace)\b/i.test(phrase)
+          ? 'Compare this individual account with other developer workplace evidence before drawing broader conclusions.'
+          : /\b(?:benchmark|comparison|speed|inference|latency|performance|reasoning)\b/i.test(phrase)
+            ? 'Check the measurement methodology, affected configurations, and comparable results.'
           : /\b(?:patch|security|vulnerab\w*|CVE|exploit|critical)\b/i.test(phrase)
             ? 'Check affected versions, documented exposure conditions, and available fixes.'
             : /\b(?:license|licensing|copyright|open.weight|source code)\b/i.test(phrase)
