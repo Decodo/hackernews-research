@@ -2212,13 +2212,16 @@ ${JSON.stringify(evidence)}`;
       'limitation', 'workarounds', 'workaround', 'implementation', 'concrete',
       'through', 'without', 'because', 'rather', 'possibly', 'current',
     ]);
-    const tokenize = (value: string): Set<string> => new Set(
-      (normalize(value).match(/[a-z0-9]+/g) ?? [])
-        .filter((token) => token.length >= 5 && !stop.has(token))
-        // Match ordinary inflections (coordinate/coordinating, sustainable/
-        // sustainably), but never accept a single generic word as evidence.
-        .map((token) => token.slice(0, 6)),
-    );
+    const tokenize = (value: string): Set<string> => {
+      const words: string[] = normalize(value).match(/[a-z0-9]+/g) ?? [];
+      return new Set(
+        words
+          .filter((token) => token.length >= 5 && !stop.has(token))
+          // Match ordinary inflections (coordinate/coordinating, sustainable/
+          // sustainably), but never accept a single generic word as evidence.
+          .map((token) => token.slice(0, 6)),
+      );
+    };
     const proposalTokens = tokenize(`${item.title} ${item.angle}`);
     const quoteTokens = tokenize(quote);
     const titleTokens = new Set(records
