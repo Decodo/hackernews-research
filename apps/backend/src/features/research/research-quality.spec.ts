@@ -868,6 +868,76 @@ describe('Editorial research Snapshot: one evidence-grounded paragraph', () => {
     } finally { spy.mockRestore(); }
   });
 
+  it('accepts citation IDs for grounded sentences without making the LLM recopy source text', async () => {
+    const ladybird = researchRecord(10301, 'Ladybird is now in alpha', 'browser scrolling',
+      'The Ladybird alpha browser renders most pages well but page scrolling is noticeably jerky compared with other browsers.');
+    const nginx = researchRecord(10302, 'NGINX HTTP/2 vulnerability', 'web server patching',
+      'NGINX operators using HTTP/2 need to update their servers or temporarily disable the affected protocol to mitigate remote code execution vulnerabilities.');
+    const first = 'Ladybird testers praised the new browser for rendering most pages correctly, while one user reported jerky scrolling compared with alternatives.';
+    const second = 'Separately, NGINX operators discussed updating affected HTTP/2 servers or disabling the vulnerable protocol while they planned mitigations for remote code execution.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph: first + ' ' + second, claims: [
+        { storyId: 10301, claimText: first, evidenceRef: '10301:discussion:0' },
+        { storyId: 10302, claimText: second, evidenceRef: '10302:discussion:0' },
+      ] },
+      usage: { calls: 1, inputTokens: 800, outputTokens: 130 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('editorial');
+      expect(result.text).toBe(first + ' ' + second);
+      const prompt = spy.mock.calls[0][0] as string;
+      expect(prompt).toContain('evidenceRef');
+      expect(prompt).toContain('10301:discussion:0');
+      expect(prompt).toContain(ladybird.comments[0].text);
+      expect(prompt).not.toContain('supportQuote copied');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects a citation ID pointing to another story even if its text sounds related', async () => {
+    const ladybird = researchRecord(10303, 'Ladybird alpha', 'browser performance',
+      'Ladybird testers reported jerky scrolling in the alpha browser even though page rendering worked correctly.');
+    const nginx = researchRecord(10304, 'NGINX vulnerability', 'NGINX security',
+      'NGINX HTTP/2 servers need patches or temporary protocol workarounds to mitigate remote code execution.');
+    const first = 'The Ladybird browser alpha received praise for rendering accuracy, although an independent tester reported jerky page scrolling on some websites.';
+    const second = 'Developers also discussed mitigating NGINX remote code execution vulnerabilities by patching HTTP/2 servers or temporarily disabling affected protocols.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph: first + ' ' + second, claims: [
+        { storyId: 10303, claimText: first, evidenceRef: '10304:discussion:0' },
+        { storyId: 10304, claimText: second, evidenceRef: '10304:discussion:0' },
+      ] },
+      usage: { calls: 1, inputTokens: 800, outputTokens: 130 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('fallback');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects an unsupported sentence even when all supplied citation IDs are real', async () => {
+    const ladybird = researchRecord(10305, 'Ladybird alpha', 'browser performance',
+      'Ladybird alpha testers report jerky scrolling even though many websites render correctly.');
+    const nginx = researchRecord(10306, 'NGINX vulnerability', 'NGINX patching',
+      'NGINX HTTP/2 vulnerabilities require prompt patches and careful protocol configuration changes.');
+    const first = 'Ladybird users reported jerky browser scrolling despite positive results for rendering websites in the current alpha release.';
+    const second = 'NGINX operators discussed the urgency of applying security patches to vulnerable HTTP/2 servers and reviewing existing protocol configurations.';
+    const unsupported = 'These incidents prove all browsers and web servers will become obsolete next year.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph: [first, second, unsupported].join(' '), claims: [
+        { storyId: 10305, claimText: first, evidenceRef: '10305:discussion:0' },
+        { storyId: 10306, claimText: second, evidenceRef: '10306:discussion:0' },
+      ] },
+      usage: { calls: 1, inputTokens: 800, outputTokens: 150 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('fallback');
+    } finally { spy.mockRestore(); }
+  });
+
   it('can emphasize one story without forcing an unrelated second story', async () => {
     const privacy = researchRecord(10103,
       'Ask HN: Which TV do you recommend for privacy?', 'smart TV privacy',
