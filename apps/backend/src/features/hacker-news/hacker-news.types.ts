@@ -1,9 +1,13 @@
 export type HnSource = 'top' | 'new' | 'ask' | 'show';
 export type ResearchDepth = 'quick' | 'standard' | 'deep';
+export type ResearchScope = 'current' | 'historical';
+export type HistoricalRangeDays = 7 | 30 | 90;
 
 export interface HnResearchConfig {
   sources: HnSource[];
   depth: ResearchDepth;
+  scope: ResearchScope;
+  historicalRangeDays?: HistoricalRangeDays;
   monitorId?: string;
 }
 

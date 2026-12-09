@@ -16,6 +16,9 @@ const sourceLabel = (source: string) => {
 
 const depthLabel = (depth?: string) => (depth ? depth[0].toUpperCase() + depth.slice(1) : 'Research');
 
+const scopeLabel = (scope?: string, historicalRangeDays?: number) =>
+  scope === 'historical' ? `Past ${historicalRangeDays ?? 30} days` : 'Current snapshot';
+
 const externalStatusLabel = (story: ResearchStoryRecord) => {
   if (story.external.status === 'success') return 'Linked page usable';
   if (story.external.status === 'unusable') return 'Linked page retrieved · content unusable';
@@ -100,8 +103,13 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <Badge variant="secondary">{depthLabel(plan.depth)}</Badge>
-          <span>{plan.sources.map(sourceLabel).join(' + ')}</span>
-          <span>·</span>
+          <Badge variant="outline">{scopeLabel(plan.scope, plan.historicalRangeDays)}</Badge>
+          {plan.scope !== 'historical' && (
+            <>
+              <span>{plan.sources.map(sourceLabel).join(' + ')}</span>
+              <span>·</span>
+            </>
+          )}
           <span>{new Date(generatedAt).toLocaleString()}</span>
         </div>
         <div className="flex gap-2">
@@ -133,6 +141,32 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
         </div>
       )}
 
+      {plan.scope === 'historical' && stats.historicalCoverage && (
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">Historical research coverage</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              UTC window: {stats.historicalCoverage.windowStart.slice(0, 10)} to {stats.historicalCoverage.windowEnd.slice(0, 10)} (end exclusive).
+              {' '}Investigated submissions span {stats.historicalCoverage.firstInvestigated?.slice(0, 10) ?? 'no date'} to {stats.historicalCoverage.lastInvestigated?.slice(0, 10) ?? 'no date'},
+              {' '}on {stats.historicalCoverage.calendarDatesRepresented} calendar dates.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {stats.historicalCoverage.segments.map((segment) => (
+                <div key={segment.firstDay} className="rounded-md border border-border px-3 py-2">
+                  <p className="text-[11px] text-muted-foreground">Days {segment.firstDay}–{segment.lastDay}</p>
+                  <p className="text-sm font-semibold">{segment.investigatedStories} stories</p>
+                </div>
+              ))}
+            </div>
+            <p className="text-[11px] leading-4 text-muted-foreground">
+              Segments run from the oldest to the newest part of the selected window. Counts show the investigated sample, not all Hacker News activity or growth in a topic.
+            </p>
+          </CardContent>
+        </Card>
+      )}
+
       <Card>
         <CardHeader className="pb-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Research summary</div>
@@ -149,7 +183,11 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
               <Search className="h-4 w-4 text-primary" />Candidate stories
             </div>
             <p className="mt-2 text-2xl font-semibold">{stats.candidateStories}</p>
-            <p className="mt-1 text-xs text-muted-foreground">{stats.selectedStories} selected for deeper analysis</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {stats.historicalStoriesConsidered
+                ? `${stats.historicalStoriesConsidered} ranked across the period · ${stats.selectedStories} selected for deeper analysis`
+                : `${stats.selectedStories} selected for deeper analysis`}
+            </p>
           </CardContent>
         </Card>
         <Card>
@@ -321,7 +359,9 @@ export const ReportView = ({ result }: { result: ResearchResult }) => {
                     <Badge variant="outline" className="text-[10px] font-normal">{leadEvidenceLabel(record)}</Badge>
                   </div>
                   <p className="mt-1 text-xs text-muted-foreground">
-                    {record.story.score} points · {record.story.descendants} comments · {externalStatusLabel(record)}
+                    {record.story.score} points · {record.story.descendants} comments
+                    {plan.scope === 'historical' && record.story.time > 0 ? ` · Submitted ${new Date(record.story.time * 1000).toISOString().slice(0, 10)} UTC` : ''}
+                    {' · '}{externalStatusLabel(record)}
                   </p>
                   {record.external.status === 'unusable' && record.external.usabilityReason && (
                     <p className="mt-1 text-xs text-muted-foreground">Source note: {record.external.usabilityReason}</p>

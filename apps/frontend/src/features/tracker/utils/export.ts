@@ -79,11 +79,22 @@ export const exportAsMarkdown = (result: ResearchResult) => {
     '# Hacker News intelligence report',
     '',
     `- **Depth:** ${plan.depth}`,
-    `- **Sources:** ${plan.sources.map(sourceLabel).join(', ')}`,
+    `- **Research scope:** ${plan.scope === 'historical' ? `Past ${plan.historicalRangeDays ?? 30} days` : 'Current snapshot'}`,
+    ...(plan.scope === 'historical' ? [] : [`- **Sources:** ${plan.sources.map(sourceLabel).join(', ')}`]),
     `- **Generated:** ${new Date(generatedAt).toLocaleString()}`,
+    ...(stats.historicalStoriesConsidered
+      ? [`- **Historical stories ranked before temporal balancing:** ${stats.historicalStoriesConsidered}`]
+      : []),
+    ...(plan.scope === 'historical' && stats.historicalCoverage ? [
+      `- **Historical window (UTC; end exclusive):** ${stats.historicalCoverage.windowStart} to ${stats.historicalCoverage.windowEnd}`,
+      `- **Investigated submission dates (UTC):** ${stats.historicalCoverage.firstInvestigated?.slice(0, 10) ?? 'none'} to ${stats.historicalCoverage.lastInvestigated?.slice(0, 10) ?? 'none'}`,
+      `- **Calendar dates represented:** ${stats.historicalCoverage.calendarDatesRepresented}`,
+      `- **Investigation by 7-day segment (oldest to newest):** ${stats.historicalCoverage.segments.map((segment) => `Days ${segment.firstDay}–${segment.lastDay}: ${segment.investigatedStories}`).join(' · ')}`,
+      '- **Sampling note:** These counts describe investigated submissions only, not all HN activity or changes in topic popularity.',
+    ] : []),
     `- **Candidate stories:** ${stats.candidateStories}`,
     `- **Stories investigated:** ${stats.selectedStories}`,
-    ...(sourceContributionText
+    ...(plan.scope !== 'historical' && sourceContributionText
       ? [
           `- **Source contribution:** ${sourceContributionText}`,
           '- **Source attribution:** overlapping stories are counted once under the selected feed where they rank highest',
@@ -142,6 +153,9 @@ export const exportAsMarkdown = (result: ResearchResult) => {
       `### [${record.story.title}](${record.story.hnUrl})`,
       '',
       `- **HN engagement:** ${record.story.score} points, ${record.story.descendants} comments`,
+      ...(plan.scope === 'historical' && record.story.time > 0
+        ? [`- **HN submission date (UTC):** ${new Date(record.story.time * 1000).toISOString().slice(0, 10)}`]
+        : []),
       `- **Primary topic:** ${record.analysis.primaryTopic}`,
       `- **Evidence basis:** ${leadEvidenceLabel(record)}`,
       `- **External page:** ${externalPageLabel(record)}${record.external.usabilityReason ? ` — ${record.external.usabilityReason}` : ''}`,

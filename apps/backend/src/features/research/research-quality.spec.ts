@@ -3,6 +3,7 @@ import type { ResearchStoryRecord, HnStory, TriageDecision } from '../hacker-new
 
 const service = new ResearchService({} as any, {} as any, {} as any, {} as any);
 const methods = service as any;
+const currentConfig = { scope: 'current' as const, depth: 'standard' as const, sources: ['top' as const] };
 
 function lead(
   id: number, title: string, primaryTopic: string, topicKey: string,
@@ -43,7 +44,7 @@ describe('HN independent theme validation', () => {
     ];
     const records = labels.map(([title, topic], i) =>
       lead(5000 + i, title, topic, 'typed-decision-models'));
-    expect(methods.buildThemeCandidates(records)).toEqual([]);
+    expect(methods.buildThemeCandidates(records, currentConfig)).toEqual([]);
   });
 
   it('recognizes genuinely related typed decision model stories', () => {
@@ -51,7 +52,7 @@ describe('HN independent theme validation', () => {
       lead(1, 'Jev typed decision model for classification', 'Jev typed decision models', 'typed-decision-models'),
       lead(2, 'JevBench benchmark for typed decision models', 'Typed decision models in JevBench', 'typed-decision-models'),
     ];
-    expect(methods.buildThemeCandidates(records)).toEqual([
+    expect(methods.buildThemeCandidates(records, currentConfig)).toEqual([
       expect.objectContaining({ topicKey: 'typed-decision-models', storyIds: [1, 2] }),
     ]);
   });
@@ -61,7 +62,7 @@ describe('HN independent theme validation', () => {
       lead(3, 'Freedraw collaborative canvas app', 'Freedraw collaboration', 'design-collaboration'),
       lead(4, 'Rete-based rules engine for routing', 'Rules engine', 'design-collaboration'),
     ];
-    expect(methods.buildThemeCandidates(records)).toEqual([]);
+    expect(methods.buildThemeCandidates(records, currentConfig)).toEqual([]);
   });
 });
 
@@ -78,7 +79,7 @@ describe('HN selection is evidence-aware, not a fixed feed quota', () => {
     })) as TriageDecision[];
     const selected = methods.selectStories(candidates, decisions, {
       selectedItemLimit: 16, externalPageLimit: 16, excludeZeroCommentHnOnly: false,
-    });
+    }, currentConfig);
     expect(selected).toHaveLength(2);
     expect(selected.some((r: { story: HnStory }) => r.story.id === 12)).toBe(true);
   });
@@ -248,6 +249,213 @@ describe('Synthesis-aligned opportunity evidence', () => {
   });
 });
 
+describe('Historical research: content opportunity evidence relevance', () => {
+  it('rejects a mathematical-proof angle supported only by an unrelated LLM-pricing comment', () => {
+    const story = lead(5101, 'Levent Alpöge claims proof of the Generalized Riemann Hypothesis',
+      'Mathematical proof', 'riemann-hypothesis');
+    story.comments = [{ id: 51011, by: 'reader', depth: 0,
+      text: 'Scaring mathematicians into burning their non-existent research budgets on tokens in order to make a couple million dollars? Open weight models solve most business cases at a fraction of the price.',
+    }];
+    const item = {
+      title: 'Understanding complex mathematical proofs can be challenging for non-specialists',
+      angle: 'A commenter reports difficulty understanding complex mathematical proofs.',
+      evidenceQuote: story.comments[0].text,
+      storyIds: [5101], evidenceProvenance: {
+        sourceStoryIds: [], discussionStoryIds: [5101], submissionStoryIds: [],
+      },
+    };
+    expect(methods.opportunityHasGroundedQuote(item, [story])).toBe(false);
+  });
+
+  it('rejects a developer-skills opportunity backed by an unrelated app-marketing comment', () => {
+    const story = lead(5102, 'Ask HN: Is learning a waste of time?',
+      'Developers and learning', 'developer-learning');
+    story.comments = [{ id: 51021, by: 'reader', depth: 0,
+      text: 'Marketing an app is about what it can do for the person using it and how much smoother it is than alternatives, not the personal journey of the maker.',
+    }];
+    const item = {
+      title: 'What skills should developers focus on to remain marketable as AI advances?',
+      angle: 'A commenter raised a question about developer skills and future marketability.',
+      evidenceQuote: story.comments[0].text,
+      storyIds: [5102], evidenceProvenance: {
+        sourceStoryIds: [], discussionStoryIds: [5102], submissionStoryIds: [],
+      },
+    };
+    expect(methods.opportunityHasGroundedQuote(item, [story])).toBe(false);
+  });
+
+  it('does not recover an issue from keywords scattered across unrelated sentences', () => {
+    const story = lead(5103, 'Show HN: A new inference client', 'Inference client', 'inference');
+    story.analysis.problems = ['Authentication problems during offline model inference'];
+    story.comments = [{ id: 51031, by: 'reader', depth: 0,
+      text: 'The authentication interface looks interesting. I am enjoying the offline mode. Inference models are improving quickly.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('filters mismatched historical opportunities from the final report', () => {
+    const story = lead(5106, 'Ask HN: Is learning a waste of time?',
+      'Learning and AI', 'developer-learning');
+    story.comments = [{ id: 51061, by: 'reader', depth: 0,
+      text: 'Marketing an app is about what it can do for users, not the personal journey of its creator.',
+    }];
+    const report = {
+      executiveSummary: 'Developer skills and learning.', trends: [], technologies: [],
+      developerProblems: [],
+      contentOpportunities: [{
+        title: 'What skills should developers develop to remain marketable?',
+        angle: 'A commenter asks about developing skills for a changing job market.',
+        evidenceQuote: story.comments[0].text,
+        storyIds: [5106], evidenceProvenance: {
+          sourceStoryIds: [], discussionStoryIds: [5106], submissionStoryIds: [],
+        },
+      }],
+    };
+    const filtered = methods.filterReport(report, [story], []);
+    expect(filtered.contentOpportunities).toEqual([]);
+    expect(filtered.opportunityDiagnostics.rejected).toBe(1);
+  });
+
+  it('still recovers Ladybird scrolling friction from one relevant comment sentence', () => {
+    const story = lead(5104, 'Ladybird is now in alpha', 'Ladybird browser', 'ladybird');
+    story.analysis.problems = ['Ladybird has some jerky scrolling behavior'];
+    story.comments = [{ id: 51041, by: 'reader', depth: 0,
+      text: 'A new browser written from scratch that actually works! The only minor issue: page scrolling is a bit jerky.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].evidenceQuote).toContain('scrolling is a bit jerky');
+    expect(results[0].evidenceQuote).not.toContain('written from scratch');
+    expect(methods.opportunityHasGroundedQuote(results[0], [story])).toBe(true);
+  });
+
+  it('keeps a directly supported installation-directory problem', () => {
+    const story = lead(5105, 'Show HN: Local AI desktop app', 'Local AI', 'local-ai');
+    story.analysis.problems = ['No option to change installation directory for models'];
+    story.comments = [{ id: 51051, by: 'reader', depth: 0,
+      text: 'I am missing the ability to change the installation directory for models. I need a different partition.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].angle).toContain('installation directory');
+    expect(methods.opportunityHasGroundedQuote(results[0], [story])).toBe(true);
+  });
+});
+
+describe('Historical recovery: precise content opportunity support', () => {
+  it('rejects a mathematical-attribution topic backed only by an analogy to photography', () => {
+    const story = lead(7301, 'A misalignment of AI in mathematics', 'AI and mathematics', 'math-ai');
+    story.analysis.problems = [
+      'Concerns about proper attribution and the disappearance of human transmission in mathematical ideas',
+    ];
+    story.comments = [{ id: 73011, by: 'reader', depth: 0,
+      text: "Tao's critique of AI in the field of mathematics reminds me of what French art critic Charles Baudelaire said in the 19th century about photography. Baudelaire argued that photography became a haven for failed painters.",
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('rejects a problem when a long comment has only two incidental matching topic words', () => {
+    const story = lead(7302, 'AI research in mathematics', 'Mathematics', 'mathematics');
+    story.analysis.problems = [
+      'Proper credit and missing attribution for mathematical proofs in the research community',
+    ];
+    story.comments = [{ id: 73021, by: 'reader', depth: 0,
+      text: 'The mathematics research story was interesting, but the important issue I had was unrelated: my browser fails to save downloaded files.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('recovers a directly reported inference-loop problem with a specific investigation angle', () => {
+    const story = lead(7303, 'Gemini 4 Argon', 'Model performance', 'gemini');
+    story.analysis.problems = ['Infinite reasoning loops delay model responses'];
+    story.comments = [{ id: 73031, by: 'reader', depth: 0,
+      text: "This is the first near-frontier model we've caught in infinite reasoning loops in a long time. Slow responses make the model difficult to use.",
+    }];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].evidenceQuote).toContain('infinite reasoning loops');
+    expect(result[0].angle).toContain('measurement methodology');
+    expect(result[0].angle).not.toContain('Investigate documented limitations and practical workarounds');
+  });
+
+  it('keeps a concrete browser scrolling complaint', () => {
+    const story = lead(7304, 'Ladybird is now in alpha', 'Browser', 'ladybird');
+    story.analysis.problems = ['Ladybird has jerky scrolling behavior'];
+    story.comments = [{ id: 73041, by: 'reader', depth: 0,
+      text: 'The browser works very well! The only minor issue: page scrolling is a bit jerky.',
+    }];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].angle).toContain('affected environments');
+  });
+
+  it('attributes an Ask HN submitter question to the submitter, not to a commenter', () => {
+    const story = lead(7306, 'Ask HN: Local AI storage options',
+      'Model installation', 'model-storage');
+    story.story.sources = ['ask'];
+    story.story.text = 'I cannot change the installation directory for models to use a different partition, which is a problem for my storage setup.';
+    story.analysis.questions = ['Can I change the installation directory for models to use a different partition?'];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].angle).toMatch(/^The HN submitter asks about/);
+    expect(result[0].evidenceProvenance.submissionStoryIds).toEqual([7306]);
+  });
+
+  it('keeps patch timing concerns when the comment identifies a concrete severity conflict', () => {
+    const story = lead(7305, 'WTF Ubuntu?', 'Ubuntu security', 'ubuntu');
+    story.analysis.problems = ['Ubuntu patch priority is delayed despite critical vulnerability'];
+    story.comments = [{ id: 73051, by: 'reader', depth: 0,
+      text: 'Ubuntu assigns High instead of Critical priority to this vulnerability, so the patch does not trigger an out-of-schedule security update.',
+    }];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].angle).toContain('affected versions');
+  });
+});
+
+describe('Historical recovery: question and outcome specificity', () => {
+  it('does not turn interest in celld and workerd into an unasked integration question', () => {
+    const story = lead(8201, 'Cloudflare acquires Deno', 'Cloudflare runtimes', 'cloudflare-deno');
+    story.analysis.questions = ["How exactly will celld's model be integrated with workerd?"];
+    story.comments = [{ id: 82011, by: 'reader', depth: 0,
+      text: 'What does Cloudflare stand to gain from commodizing Workers?I will say I have been eyeing workerd and celld with interest.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('retains a comment that actually asks a matching technical question', () => {
+    const story = lead(8202, 'Cloudflare acquires Deno', 'Cloudflare runtimes', 'cloudflare-deno');
+    story.analysis.questions = ['How exactly will celld be integrated with workerd?'];
+    story.comments = [{ id: 82021, by: 'reader', depth: 0,
+      text: 'How can we integrate celld with workerd?That is the remaining design question.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].evidenceQuote).toBe('How can we integrate celld with workerd?');
+  });
+
+  it('does not invent work-performance impact from a personal mental-health account', () => {
+    const story = lead(8203, 'Tell HN: Ten years ago I asked HN for help', 'Personal account', 'mental-health');
+    story.analysis.problems = ['Mental health issues like burnout can affect work performance'];
+    story.comments = [{ id: 82031, by: 'reader', depth: 0,
+      text: 'Especially the struggles finding help with mental health issues.During my time in university, I struggled each fall with a seasonal down and thought that was normal.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('uses a workplace-relevant investigation angle for a directly supported burnout concern', () => {
+    const story = lead(8204, 'Ask HN: Developer burnout', 'Workplace burnout', 'developer-burnout');
+    story.analysis.problems = ['Burnout at work is reducing my job performance'];
+    story.comments = [{ id: 82041, by: 'reader', depth: 0,
+      text: 'Burnout at work is reducing my job performance and making it hard to review code.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].angle).toContain('individual account');
+    expect(results[0].angle).not.toContain('measurement methodology');
+  });
+});
+
 describe('Narrative summary and claim attribution', () => {
   it('describes the actual technical debate, not just story titles', () => {
     const story = lead(61, 'The Mythical Man-Month in the Age of AI',
@@ -293,6 +501,8 @@ describe('Follow-up: recovered research opportunities', () => {
     expect(recovered).toHaveLength(1);
     expect(recovered[0].title).toContain('installation directory');
     expect(recovered[0].evidenceProvenance.discussionStoryIds).toEqual([201]);
+    expect(recovered[0].angle).toMatch(/^A commenter reports:/);
+    expect(recovered[0].angle).not.toMatch(/a commenter asks/i);
     expect(methods.opportunityHasGroundedQuote(recovered[0], [hob])).toBe(true);
   });
 
@@ -377,6 +587,7 @@ describe('Follow-up: stronger editorial summaries and selection', () => {
       stories.map((item) => item.story),
       stories.map((item) => item.triage),
       { selectedItemLimit: 16, externalPageLimit: 16, excludeZeroCommentHnOnly: false },
+      currentConfig,
     );
     expect(selected.filter((item: any) =>
       item.story.score < 10 && item.story.descendants < 10)).toHaveLength(4);
@@ -775,6 +986,76 @@ describe('Editorial research Snapshot: one evidence-grounded paragraph', () => {
     } finally { spy.mockRestore(); }
   });
 
+  it('accepts citation IDs for grounded sentences without making the LLM recopy source text', async () => {
+    const ladybird = researchRecord(10301, 'Ladybird is now in alpha', 'browser scrolling',
+      'The Ladybird alpha browser renders most pages well but page scrolling is noticeably jerky compared with other browsers.');
+    const nginx = researchRecord(10302, 'NGINX HTTP/2 vulnerability', 'web server patching',
+      'NGINX operators using HTTP/2 need to update their servers or temporarily disable the affected protocol to mitigate remote code execution vulnerabilities.');
+    const first = 'Ladybird testers praised the new browser for rendering most pages correctly, while one user reported jerky scrolling compared with alternatives.';
+    const second = 'Separately, NGINX operators discussed updating affected HTTP/2 servers or disabling the vulnerable protocol while they planned mitigations for remote code execution.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph: first + ' ' + second, claims: [
+        { storyId: 10301, claimText: first, evidenceRef: '10301:discussion:0' },
+        { storyId: 10302, claimText: second, evidenceRef: '10302:discussion:0' },
+      ] },
+      usage: { calls: 1, inputTokens: 800, outputTokens: 130 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('editorial');
+      expect(result.text).toBe(first + ' ' + second);
+      const prompt = spy.mock.calls[0][0] as string;
+      expect(prompt).toContain('evidenceRef');
+      expect(prompt).toContain('10301:discussion:0');
+      expect(prompt).toContain(ladybird.comments[0].text);
+      expect(prompt).not.toContain('supportQuote copied');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects a citation ID pointing to another story even if its text sounds related', async () => {
+    const ladybird = researchRecord(10303, 'Ladybird alpha', 'browser performance',
+      'Ladybird testers reported jerky scrolling in the alpha browser even though page rendering worked correctly.');
+    const nginx = researchRecord(10304, 'NGINX vulnerability', 'NGINX security',
+      'NGINX HTTP/2 servers need patches or temporary protocol workarounds to mitigate remote code execution.');
+    const first = 'The Ladybird browser alpha received praise for rendering accuracy, although an independent tester reported jerky page scrolling on some websites.';
+    const second = 'Developers also discussed mitigating NGINX remote code execution vulnerabilities by patching HTTP/2 servers or temporarily disabling affected protocols.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph: first + ' ' + second, claims: [
+        { storyId: 10303, claimText: first, evidenceRef: '10304:discussion:0' },
+        { storyId: 10304, claimText: second, evidenceRef: '10304:discussion:0' },
+      ] },
+      usage: { calls: 1, inputTokens: 800, outputTokens: 130 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('fallback');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects an unsupported sentence even when all supplied citation IDs are real', async () => {
+    const ladybird = researchRecord(10305, 'Ladybird alpha', 'browser performance',
+      'Ladybird alpha testers report jerky scrolling even though many websites render correctly.');
+    const nginx = researchRecord(10306, 'NGINX vulnerability', 'NGINX patching',
+      'NGINX HTTP/2 vulnerabilities require prompt patches and careful protocol configuration changes.');
+    const first = 'Ladybird users reported jerky browser scrolling despite positive results for rendering websites in the current alpha release.';
+    const second = 'NGINX operators discussed the urgency of applying security patches to vulnerable HTTP/2 servers and reviewing existing protocol configurations.';
+    const unsupported = 'These incidents prove all browsers and web servers will become obsolete next year.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph: [first, second, unsupported].join(' '), claims: [
+        { storyId: 10305, claimText: first, evidenceRef: '10305:discussion:0' },
+        { storyId: 10306, claimText: second, evidenceRef: '10306:discussion:0' },
+      ] },
+      usage: { calls: 1, inputTokens: 800, outputTokens: 150 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('fallback');
+    } finally { spy.mockRestore(); }
+  });
+
   it('can emphasize one story without forcing an unrelated second story', async () => {
     const privacy = researchRecord(10103,
       'Ask HN: Which TV do you recommend for privacy?', 'smart TV privacy',
@@ -803,6 +1084,81 @@ describe('Editorial research Snapshot: one evidence-grounded paragraph', () => {
       expect(result.mode).toBe('editorial');
       expect(result.text).toBe(paragraph);
     } finally { spy.mockRestore(); }
+  });
+
+  it('recovers an incorrect model evidence-layer label only from a uniquely matching quote', async () => {
+    const ladybird = researchRecord(10201, 'Ladybird is now in alpha', 'browser scrolling',
+      'The Ladybird browser alpha has jerky page scrolling, though most websites load correctly.');
+    const nginx = researchRecord(10202, 'NGINX HTTP/2 vulnerability', 'web server upgrades',
+      'Updating NGINX HTTP/2 configurations is challenging when legacy reverse proxies are involved.');
+    const paragraph =
+      'A Ladybird tester reported jerky page scrolling even though browser pages otherwise loaded correctly, suggesting a concrete area for improvement. Separately, NGINX operators described challenges updating HTTP/2 configurations because older reverse proxies complicated their upgrade plans.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph, claims: [
+        { storyId: 10201,
+          claimText: 'reported jerky page scrolling even though browser pages otherwise loaded correctly',
+          supportQuote: ladybird.comments[0].text, layer: 'developerProblems' },
+        { storyId: 10202,
+          claimText: 'challenges updating HTTP/2 configurations because older reverse proxies complicated their upgrade plans',
+          supportQuote: nginx.comments[0].text, layer: 'discussion' },
+      ] },
+      usage: { calls: 1, inputTokens: 480, outputTokens: 120 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('editorial');
+      expect(result.text).toBe(paragraph);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects invented layer labels if the quote cannot be uniquely matched', async () => {
+    const one = researchRecord(10203, 'Local model storage', 'storage permissions',
+      'Users cannot change the default directory for their downloaded model files.');
+    const two = researchRecord(10204, 'Web API authentication', 'API authentication',
+      'The team encountered token refresh errors when moving between environments.');
+    const paragraph = 'Local model users reported difficulties changing storage locations for downloaded model files across different devices. Meanwhile, API developers described problems refreshing authentication tokens when moving between separate testing and production environments.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph, claims: [
+        { storyId: 10203,
+          claimText: 'reported difficulties changing storage locations for downloaded model files',
+          supportQuote: 'Unrelated unsupported quotation about changing directories',
+          layer: 'developerProblems' },
+        { storyId: 10204,
+          claimText: 'problems refreshing authentication tokens when moving between separate testing and production environments',
+          supportQuote: two.comments[0].text, layer: 'discussion' },
+      ] },
+      usage: { calls: 1, inputTokens: 400, outputTokens: 110 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot([one, two], filtered([one, two]));
+      expect(result.mode).toBe('fallback');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('produces grammatical attributed fallback observations for the 30-day failure pattern', () => {
+    const proof = researchRecord(10205,
+      'Levent Alpöge claims proof of the Generalized Riemann Hypothesis',
+      'Generalized Riemann Hypothesis proof claim',
+      'Commenters questioned whether anyone could verify such a long mathematical proof.', 3000);
+    proof.analysis.problems = ['the practicality and verification of the proof due to its immense size and complexity'];
+    proof.analysis.discussionSummary =
+      'HN commenters questioned the practicality of verifying the claimed proof because of its size and complexity.';
+    const pqc = researchRecord(10206,
+      'NSA advises post-quantum cryptography transition',
+      'post-quantum cryptography transition',
+      'Upgrading legacy systems to post-quantum cryptography can be challenging.', 2800);
+    pqc.analysis.problems = ['legacy systems may not support modern cryptographic standards'];
+    pqc.analysis.discussionSummary =
+      'HN commenters described difficulties upgrading legacy systems to support post-quantum cryptography.';
+    const fallback = methods.buildEditorialSnapshotFallback([proof, pqc], {
+      sources: ['top'], depth: 'standard', scope: 'historical', historicalRangeDays: 30,
+    });
+    expect(fallback).toContain('HN commenters questioned the practicality of verifying');
+    expect(fallback).toContain('difficulties upgrading legacy systems');
+    expect(fallback).not.toMatch(/Discussion of .* examined/i);
+    expect(fallback).not.toMatch(/discussion of .* examined/i);
+    expect(fallback.split(/[.!?]\s+/).length).toBe(2);
   });
 
   it('rejects a paragraph when a claimed discussion quote belongs only to the source', async () => {
@@ -894,5 +1250,68 @@ describe('Editorial research Snapshot: one evidence-grounded paragraph', () => {
       const result = await methods.composeEditorialSnapshot([one, two], filtered([one, two]));
       expect(result.mode).toBe('fallback');
     } finally { spy.mockRestore(); }
+  });
+});
+
+describe('Historical triage diversity', () => {
+  const DAY = 86400;
+  const start = Date.UTC(2026, 8, 10) / 1000;
+  const historical = { scope: 'historical' as const, historicalRangeDays: 90 as const,
+    depth: 'standard' as const, sources: ['top' as const] };
+
+  function sampleStory(id: number, week: number, score: number): HnStory {
+    const item = lead(id, `Useful technical story ${id}`, 'Technical investigation', `topic-${id}`, [], score, 25).story;
+    item.time = start + (week * 7 + 1) * DAY;
+    return item;
+  }
+
+  it('interleaves weekly candidates before sending them to triage batches', async () => {
+    const candidates = Array.from({ length: 60 }, (_, index) =>
+      sampleStory(10000 + index, Math.floor(index / 15), 1000 - index));
+    const observed: HnStory[][] = [];
+    const mock = jest.spyOn(methods, 'triageStoryBatch').mockImplementation(async (
+      _config: unknown, _profile: unknown, batch: HnStory[],
+    ) => {
+      observed.push(batch);
+      return { data: [], usage: { calls: 1, inputTokens: 0, outputTokens: 0 } };
+    });
+    try {
+      await methods.triageStories(historical, { selectedItemLimit: 18 }, candidates, start);
+      expect(observed).toHaveLength(2);
+      expect(observed[0]).toHaveLength(30);
+      const weeksInFirst = new Set(observed[0].map((s) => Math.floor((s.time - start) / (7 * DAY))));
+      expect(weeksInFirst.size).toBe(4);
+    } finally {
+      mock.mockRestore();
+    }
+  });
+
+  it('preserves priority while spreading shortlisted investigations across nominated weeks', () => {
+    const candidates = [
+      sampleStory(201, 12, 2000), sampleStory(202, 12, 1990),
+      sampleStory(203, 11, 1000), sampleStory(204, 4, 500),
+      sampleStory(205, 2, 250), sampleStory(206, 0, 100),
+    ];
+    const decisions = candidates.map((s) => ({
+      storyId: s.id, investigate: true, priority: s.id === 205 || s.id === 206 ? 'medium' : 'high',
+      followExternalLink: false, likelyTopics: [], topicKey: String(s.id), reason: 'relevant',
+    })) as TriageDecision[];
+    const selected = methods.selectStories(candidates, decisions, {
+      selectedItemLimit: 3, externalPageLimit: 3, excludeZeroCommentHnOnly: false,
+    }, historical, start);
+    expect(selected.map((s: { story: HnStory }) => s.story.id)).toEqual([204, 203, 201]);
+    // The equal-priority second story from week 12 must not displace another nominated week.
+  });
+
+  it('does not change the score-based ordering of the current-snapshot workflow', () => {
+    const candidates = [sampleStory(301, 12, 2000), sampleStory(302, 11, 1000), sampleStory(303, 2, 100)];
+    const decisions = candidates.map((s) => ({
+      storyId: s.id, investigate: true, priority: 'high', followExternalLink: false,
+      likelyTopics: [], topicKey: String(s.id), reason: 'relevant',
+    })) as TriageDecision[];
+    const selected = methods.selectStories(candidates, decisions, {
+      selectedItemLimit: 2, externalPageLimit: 2, excludeZeroCommentHnOnly: false,
+    }, { scope: 'current', depth: 'standard', sources: ['top'] });
+    expect(selected.map((s: { story: HnStory }) => s.story.id)).toEqual([301, 302]);
   });
 });
