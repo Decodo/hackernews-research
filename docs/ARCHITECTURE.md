@@ -6,7 +6,7 @@ The current version uses Hacker News as the discovery and discussion layer, Deco
 
 - Triage uses bounded mixed-source batches (25 candidates in Deep mode) and a global shortlist, with explicit limits on weak, discussion-free leads.
 - Independent story topic keys must match the story subject. Shared generic issue labels cannot by themselves establish recurring themes.
-- Synthesized findings are reconciled with their claimed provenance. Content opportunities need concrete evidence excerpts, and missed questions can be recovered from original comments or Ask HN submissions.
+- Synthesized findings are reconciled with their claimed provenance. Content opportunities need concrete evidence excerpts, and missed questions can be recovered from original comments or Ask HN submissions. Recovery requires a substantial proportion of the proposed issue terms in one independently authored passage with an explicit question or observable friction signal. Broad topical analogies and generic discussions cannot fill the content-opportunity quota.
 - A final editorial pass generates a short evidence-checked overview. The model cites stable, story-scoped evidence references for each substantive sentence instead of copying evidence quotations back into JSON; the backend resolves those references and validates claim wording, source identity, and sentence coverage. Legacy exact-quote citations remain accepted. Invalid claims still trigger a conservative fallback.
 - Diagnostics record triage batches/nominations, opportunity acceptance and recovery, and the editorial summary mode.
 - Public CI runs the full backend regression suite, retaining Web Data API tests alongside research-quality tests.

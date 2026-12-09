@@ -2319,10 +2319,20 @@ ${JSON.stringify(evidence)}`;
         .split(/(?<=[.!?])\s+|[\r\n]+/)
         .map((part) => part.replace(/\s+/g, ' ').trim())
         .filter(Boolean);
+      // The old two-token threshold allowed a broad mathematical observation
+      // to be "supported" by a historical analogy that merely mentioned AI
+      // and mathematics. Require at least half of the proposed issue's
+      // meaningful terms in one passage, not just two incidental overlaps.
+      const minimumSupport = Math.max(2, Math.ceil(desired.length / 2));
+      const describesFriction = (part: string) =>
+        /[?]|\b(?:cannot|can't|couldn't|won't|doesn't|didn't|isn't|missing|lacks?|lacking|unable|bugs?|broken|fail(?:s|ed|ure)?|errors?|issues?|problems?|risks?|concerns?|difficult|hard|slow|slower|jerky|infinite|loops?|delays?|delayed|patch(?:ed|ing)?|vulnerab\w*|misleading|inaccurate|restrict\w*|limitations?|workarounds?|worse|compromis\w*)\b/i
+          .test(part);
       const suitable = passages
-        .filter((part) => desired.filter((token) => terms(part).includes(token)).length >= 2)
+        .filter((part) => part.length >= 15 && part.length <= 280)
+        .filter(describesFriction)
+        .filter((part) => desired.filter((token) => terms(part).includes(token)).length >= minimumSupport)
         .sort((a, b) => a.length - b.length)
-        .find((part) => part.length >= 15 && part.length <= 280);
+        .at(0);
       return suitable ?? null;
     };
     const ranked = [...records].sort((a, b) =>
@@ -2362,21 +2372,32 @@ ${JSON.stringify(evidence)}`;
             ? 'Can users ' + noOption[1].replace(/^(?:be able to )?/i, '') + '?'
             : phrase;
         const focus = phrase.replace(/^(?:can|does|do|is|are|how|why|what|where|which)\s+/i, '');
+        // Recovery is a research lead, not a validated fix. Choose the
+        // follow-up according to the observed friction instead of appending
+        // the same generic "limitations and workarounds" boilerplate.
+        const investigation = /\b(?:benchmark|comparison|speed|inference|latency|performance|reasoning)\b/i.test(phrase)
+          ? 'Check the measurement methodology, affected configurations, and comparable results.'
+          : /\b(?:patch|security|vulnerab\w*|CVE|exploit|critical)\b/i.test(phrase)
+            ? 'Check affected versions, documented exposure conditions, and available fixes.'
+            : /\b(?:license|licensing|copyright|open.weight|source code)\b/i.test(phrase)
+              ? 'Compare the published terms with the behavior or restrictions raised in the discussion.'
+              : /\b(?:scroll\w*|interface|render|install|directory|storage|partition|configuration|setting|usability)\b/i.test(phrase)
+                ? 'Check affected environments, reproducibility, and available configuration changes.'
+                : 'Check the reported behavior against the primary source and investigate practical implications.';
         const angle = storageFriction
           ? 'A commenter reports missing controls for the model installation directory. Compare documented storage paths, disk-space constraints, and available workarounds.'
-          : lead.kind === 'problem'
-            ? 'A commenter reports ' + phrase.charAt(0).toLowerCase() + phrase.slice(1) +
-              '. Investigate documented limitations and practical workarounds.'
-            : lead.kind === 'question'
-              ? 'A commenter raised a concrete implementation question concerning ' + focus +
-                '. Compare documented behavior and unresolved trade-offs.'
-              : 'The discussion raises a usability or documentation gap involving ' + focus +
-                '. Examine current support and possible workarounds.';
+          : lead.kind === 'question'
+            ? 'A commenter asks about ' + focus + '. ' + investigation
+            : lead.kind === 'problem'
+              ? 'A commenter reports ' + phrase.charAt(0).toLowerCase() + phrase.slice(1) +
+                '. ' + investigation
+              : 'A commenter identifies a research gap involving ' + focus + '. ' + investigation;
 
         const item: z.infer<typeof reportSchema>['contentOpportunities'][number] = {
           title,
           angle: comment ? angle : angle.replace(/^A commenter reports/, 'The HN submitter reports')
-            .replace(/^The HN discussion raises/, 'The HN submission raises'),
+            .replace(/^A commenter asks about/, 'The HN submitter asks about')
+            .replace(/^A commenter identifies/, 'The HN submission identifies'),
           evidenceQuote: quote,
           storyIds: [record.story.id],
           evidenceProvenance: {

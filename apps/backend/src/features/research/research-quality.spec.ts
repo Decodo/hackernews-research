@@ -341,6 +341,77 @@ describe('Historical research: content opportunity evidence relevance', () => {
   });
 });
 
+describe('Historical recovery: precise content opportunity support', () => {
+  it('rejects a mathematical-attribution topic backed only by an analogy to photography', () => {
+    const story = lead(7301, 'A misalignment of AI in mathematics', 'AI and mathematics', 'math-ai');
+    story.analysis.problems = [
+      'Concerns about proper attribution and the disappearance of human transmission in mathematical ideas',
+    ];
+    story.comments = [{ id: 73011, by: 'reader', depth: 0,
+      text: "Tao's critique of AI in the field of mathematics reminds me of what French art critic Charles Baudelaire said in the 19th century about photography. Baudelaire argued that photography became a haven for failed painters.",
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('rejects a problem when a long comment has only two incidental matching topic words', () => {
+    const story = lead(7302, 'AI research in mathematics', 'Mathematics', 'mathematics');
+    story.analysis.problems = [
+      'Proper credit and missing attribution for mathematical proofs in the research community',
+    ];
+    story.comments = [{ id: 73021, by: 'reader', depth: 0,
+      text: 'The mathematics research story was interesting, but the important issue I had was unrelated: my browser fails to save downloaded files.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('recovers a directly reported inference-loop problem with a specific investigation angle', () => {
+    const story = lead(7303, 'Gemini 4 Argon', 'Model performance', 'gemini');
+    story.analysis.problems = ['Infinite reasoning loops delay model responses'];
+    story.comments = [{ id: 73031, by: 'reader', depth: 0,
+      text: "This is the first near-frontier model we've caught in infinite reasoning loops in a long time. Slow responses make the model difficult to use.",
+    }];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].evidenceQuote).toContain('infinite reasoning loops');
+    expect(result[0].angle).toContain('measurement methodology');
+    expect(result[0].angle).not.toContain('Investigate documented limitations and practical workarounds');
+  });
+
+  it('keeps a concrete browser scrolling complaint', () => {
+    const story = lead(7304, 'Ladybird is now in alpha', 'Browser', 'ladybird');
+    story.analysis.problems = ['Ladybird has jerky scrolling behavior'];
+    story.comments = [{ id: 73041, by: 'reader', depth: 0,
+      text: 'The browser works very well! The only minor issue: page scrolling is a bit jerky.',
+    }];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].angle).toContain('affected environments');
+  });
+
+  it('attributes an Ask HN submitter question to the submitter, not to a commenter', () => {
+    const story = lead(7306, 'Ask HN: Local AI storage options',
+      'Model installation', 'model-storage');
+    story.story.sources = ['ask'];
+    story.story.text = 'I cannot change the installation directory for models to use a different partition, which is a problem for my storage setup.';
+    story.analysis.questions = ['Can I change the installation directory for models to use a different partition?'];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].angle).toMatch(/^The HN submitter asks about/);
+    expect(result[0].evidenceProvenance.submissionStoryIds).toEqual([7306]);
+  });
+
+  it('keeps patch timing concerns when the comment identifies a concrete severity conflict', () => {
+    const story = lead(7305, 'WTF Ubuntu?', 'Ubuntu security', 'ubuntu');
+    story.analysis.problems = ['Ubuntu patch priority is delayed despite critical vulnerability'];
+    story.comments = [{ id: 73051, by: 'reader', depth: 0,
+      text: 'Ubuntu assigns High instead of Critical priority to this vulnerability, so the patch does not trigger an out-of-schedule security update.',
+    }];
+    const result = methods.recoverContentOpportunities([story], new Set());
+    expect(result).toHaveLength(1);
+    expect(result[0].angle).toContain('affected versions');
+  });
+});
+
 describe('Narrative summary and claim attribution', () => {
   it('describes the actual technical debate, not just story titles', () => {
     const story = lead(61, 'The Mythical Man-Month in the Age of AI',
