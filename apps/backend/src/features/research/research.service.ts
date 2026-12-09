@@ -1240,7 +1240,7 @@ Output limits:
 - trends: max 3, one sentence each.
 - technologies: max 6, one sentence each.
 - developerProblems: max 5, one sentence each.
-- contentOpportunities: max 5, one sentence each, and zero is fine. Each requires evidenceQuote: an EXACT excerpt from the story analyses provided below, preferably a discussionClaim, discussionSummary, sourceSummary or explicit question. These are analyzed evidence excerpts, not necessarily verbatim HN comments: do not present them as a direct commenter quote. Quote the specific observed problem, disagreement or research question, not merely a product name or title. A generic tutorial need is not evidence.
+- contentOpportunities: max 5, one sentence each, and zero is fine. Each requires evidenceQuote: an EXACT excerpt from the story analyses provided below, preferably a discussionClaim, discussionSummary, sourceSummary or explicit question. These are analyzed evidence excerpts, not necessarily verbatim HN comments: do not present them as a direct commenter quote. Quote the specific observed problem, disagreement or research question, not merely a product name or title. The quote must substantively support the SPECIFIC title and angle; vaguely related words, headlines, an unrelated sentence in a long comment, or a generic tutorial need are not evidence. Omit opportunities when the only available quote doesn't directly establish the issue.
 - Do not repeat a story-level summary in multiple sections unless it serves a distinct analytical purpose.
 - storyIds must come from the supplied evidence.
 
@@ -2076,30 +2076,38 @@ ${JSON.stringify(evidence)}`;
       .replace(/&(?:quot|amp|lt|gt|#39);/g, ' ')
       .replace(/\s+/g, ' ').trim();
     const observed = normalize(quote);
-    const tokenize = (value: string): Set<string> => {
-      const words: string[] = normalize(value).split(/[^a-z0-9]+/g);
-      return new Set(words
-        .filter((token: string) => token.length >= 5)
-        .filter((token: string) => !['about','their','there','using','would','could','which',
-          'these','those','developers','should','tutorial','guide','tools','issue',
-          'project','projects','application','applications','research','technology',
-          'technologies','model','models','agent','agents','software','system','systems'
-        ].includes(token)));
-
-    };
-
-    // Check that the quote actually mentions the claimed problem or question,
-    // not merely the product's name or title.
-    const issueTokens = tokenize(item.angle);
+    const stop = new Set([
+      'about', 'their', 'there', 'using', 'would', 'could', 'which', 'these',
+      'those', 'developers', 'developer', 'should', 'tutorial', 'guide', 'tools',
+      'issue', 'issues', 'project', 'projects', 'application', 'applications',
+      'research', 'technology', 'technologies', 'model', 'models', 'agent',
+      'agents', 'software', 'system', 'systems', 'commenter', 'commenters',
+      'reported', 'reports', 'report', 'documented', 'documentation',
+      'investigate', 'investigating', 'comparison', 'compare', 'concerning',
+      'question', 'questions', 'practical', 'available', 'limitations',
+      'limitation', 'workarounds', 'workaround', 'implementation', 'concrete',
+      'through', 'without', 'because', 'rather', 'possibly', 'current',
+    ]);
+    const tokenize = (value: string): Set<string> => new Set(
+      (normalize(value).match(/[a-z0-9]+/g) ?? [])
+        .filter((token) => token.length >= 5 && !stop.has(token))
+        // Match ordinary inflections (coordinate/coordinating, sustainable/
+        // sustainably), but never accept a single generic word as evidence.
+        .map((token) => token.slice(0, 6)),
+    );
+    const proposalTokens = tokenize(`${item.title} ${item.angle}`);
+    const quoteTokens = tokenize(quote);
     const titleTokens = new Set(records
       .filter((record) => item.storyIds.includes(record.story.id))
       .flatMap((record) => [...tokenize(record.story.title)]));
-    const relevantTokens = [...issueTokens].filter((token) => !titleTokens.has(token));
-    const quoteTokens = tokenize(quote);
-    const similar = (a: string, b: string) =>
-      a === b || (a.length >= 7 && b.length >= 7 && a.slice(0, 6) === b.slice(0, 6));
-    if (!relevantTokens.some((token) =>
-      [...quoteTokens].some((other) => similar(token, other)))) return false;
+    const shared = [...proposalTokens].filter((token) => quoteTokens.has(token));
+    // Two specific overlapping concepts are required. At least one must
+    // describe the proposed issue rather than merely repeat the HN headline.
+    // The previous one-word check accepted unrelated comments about marketing
+    // or LLM pricing as support for developer skills and mathematical proofs.
+    if (shared.length < 2 || !shared.some((token) => !titleTokens.has(token))) {
+      return false;
+    }
 
     const provenance = item.evidenceProvenance;
     return records.some((record) => {
@@ -2224,16 +2232,18 @@ ${JSON.stringify(evidence)}`;
       return [...new Set(words.filter((word) => word.length >= 5 &&
         !stop.has(word)).map((word) => word.slice(0, 6)))];
     };
-    const excerpt = (rawText: string, desired: string[]): string => {
-      // Prefer one complete sentence. Never truncate the evidence mid-word.
-      const raw = rawText.replace(/\s+/g, ' ').trim();
-      const sentences = raw.split(/(?<=[.!?])\s+/);
-      const suitable = sentences.find((sentence) =>
-        desired.filter((token) => terms(sentence).includes(token)).length >= 2);
-      const chosen = suitable ?? raw;
-      if (chosen.length <= 280) return chosen;
-      const cut = chosen.slice(0, 280);
-      return cut.slice(0, Math.max(0, cut.lastIndexOf(' '))).trim();
+    const excerpt = (rawText: string, desired: string[]): string | null => {
+      // Match an issue inside one passage. Two words scattered across an
+      // unrelated multi-topic comment aren't sufficient evidence.
+      const passages = rawText.replace(/<[^>]*>/g, ' ')
+        .split(/(?<=[.!?])\s+|[\r\n]+/)
+        .map((part) => part.replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+      const suitable = passages
+        .filter((part) => desired.filter((token) => terms(part).includes(token)).length >= 2)
+        .sort((a, b) => a.length - b.length)
+        .find((part) => part.length >= 15 && part.length <= 280);
+      return suitable ?? null;
     };
     const ranked = [...records].sort((a, b) =>
       ((b.story.score ?? 0) + 2 * (b.story.descendants ?? 0)) -
@@ -2250,19 +2260,16 @@ ${JSON.stringify(evidence)}`;
       for (const lead of leads) {
         const desired = terms(lead.text);
         if (desired.length < 2) continue;
-        const comment = record.comments.find((item) => {
-          if (item.by && item.by.trim().toLowerCase() === record.story.by.trim().toLowerCase()) {
-            return false;
-          }
-          return desired.filter((token) => terms(item.text).includes(token)).length >= 2;
-        });
-        const submission = !comment && /^ask hn:/i.test(record.story.title) &&
-          [record.story.title, record.story.text ?? ''].some((text) =>
-            desired.filter((token) => terms(text).includes(token)).length >= 2);
-        if (!comment && !submission) continue;
-        const sourceText = comment?.text ?? record.story.text ?? record.story.title;
-        const quote = excerpt(sourceText, desired);
-        if (quote.length < 15) continue;
+        const comment = record.comments.find((item) =>
+          (!item.by || item.by.trim().toLowerCase() !== record.story.by.trim().toLowerCase()) &&
+          excerpt(item.text, desired) !== null);
+        const submissionQuote = !comment && /^ask hn:/i.test(record.story.title)
+          ? [record.story.text ?? '', record.story.title]
+              .map((text) => excerpt(text, desired)).find((text) => text !== null)
+          : null;
+        if (!comment && !submissionQuote) continue;
+        const quote = comment ? excerpt(comment.text, desired) : submissionQuote;
+        if (!quote) continue;
 
         const phrase = lead.text.replace(/\s+/g, ' ').replace(/[.!?]+$/, '').trim();
         const storageFriction = lead.kind === 'problem' &&
@@ -2270,13 +2277,13 @@ ${JSON.stringify(evidence)}`;
           /\b(?:install(?:ation)?|storage|directory|partition|cleanup)\b/i.test(phrase);
         const noOption = phrase.match(/^No (?:option|way|ability) to\s+(.+)/i);
         const title = storageFriction
-          ? 'Local AI model storage: installation paths and cleanup options'
+          ? 'Local AI model storage: installation directories and cleanup options'
           : noOption
             ? 'Can users ' + noOption[1].replace(/^(?:be able to )?/i, '') + '?'
             : phrase;
         const focus = phrase.replace(/^(?:can|does|do|is|are|how|why|what|where|which)\s+/i, '');
         const angle = storageFriction
-          ? 'A commenter reports limited control over model installation locations. Compare documented storage paths, disk-space constraints, and available workarounds.'
+          ? 'A commenter reports missing controls for the model installation directory. Compare documented storage paths, disk-space constraints, and available workarounds.'
           : lead.kind === 'problem'
             ? 'A commenter reports ' + phrase.charAt(0).toLowerCase() + phrase.slice(1) +
               '. Investigate documented limitations and practical workarounds.'

@@ -248,6 +248,99 @@ describe('Synthesis-aligned opportunity evidence', () => {
   });
 });
 
+describe('Historical research: content opportunity evidence relevance', () => {
+  it('rejects a mathematical-proof angle supported only by an unrelated LLM-pricing comment', () => {
+    const story = lead(5101, 'Levent Alpöge claims proof of the Generalized Riemann Hypothesis',
+      'Mathematical proof', 'riemann-hypothesis');
+    story.comments = [{ id: 51011, by: 'reader', depth: 0,
+      text: 'Scaring mathematicians into burning their non-existent research budgets on tokens in order to make a couple million dollars? Open weight models solve most business cases at a fraction of the price.',
+    }];
+    const item = {
+      title: 'Understanding complex mathematical proofs can be challenging for non-specialists',
+      angle: 'A commenter reports difficulty understanding complex mathematical proofs.',
+      evidenceQuote: story.comments[0].text,
+      storyIds: [5101], evidenceProvenance: {
+        sourceStoryIds: [], discussionStoryIds: [5101], submissionStoryIds: [],
+      },
+    };
+    expect(methods.opportunityHasGroundedQuote(item, [story])).toBe(false);
+  });
+
+  it('rejects a developer-skills opportunity backed by an unrelated app-marketing comment', () => {
+    const story = lead(5102, 'Ask HN: Is learning a waste of time?',
+      'Developers and learning', 'developer-learning');
+    story.comments = [{ id: 51021, by: 'reader', depth: 0,
+      text: 'Marketing an app is about what it can do for the person using it and how much smoother it is than alternatives, not the personal journey of the maker.',
+    }];
+    const item = {
+      title: 'What skills should developers focus on to remain marketable as AI advances?',
+      angle: 'A commenter raised a question about developer skills and future marketability.',
+      evidenceQuote: story.comments[0].text,
+      storyIds: [5102], evidenceProvenance: {
+        sourceStoryIds: [], discussionStoryIds: [5102], submissionStoryIds: [],
+      },
+    };
+    expect(methods.opportunityHasGroundedQuote(item, [story])).toBe(false);
+  });
+
+  it('does not recover an issue from keywords scattered across unrelated sentences', () => {
+    const story = lead(5103, 'Show HN: A new inference client', 'Inference client', 'inference');
+    story.analysis.problems = ['Authentication problems during offline model inference'];
+    story.comments = [{ id: 51031, by: 'reader', depth: 0,
+      text: 'The authentication interface looks interesting. I am enjoying the offline mode. Inference models are improving quickly.',
+    }];
+    expect(methods.recoverContentOpportunities([story], new Set())).toEqual([]);
+  });
+
+  it('filters mismatched historical opportunities from the final report', () => {
+    const story = lead(5106, 'Ask HN: Is learning a waste of time?',
+      'Learning and AI', 'developer-learning');
+    story.comments = [{ id: 51061, by: 'reader', depth: 0,
+      text: 'Marketing an app is about what it can do for users, not the personal journey of its creator.',
+    }];
+    const report = {
+      executiveSummary: 'Developer skills and learning.', trends: [], technologies: [],
+      developerProblems: [],
+      contentOpportunities: [{
+        title: 'What skills should developers develop to remain marketable?',
+        angle: 'A commenter asks about developing skills for a changing job market.',
+        evidenceQuote: story.comments[0].text,
+        storyIds: [5106], evidenceProvenance: {
+          sourceStoryIds: [], discussionStoryIds: [5106], submissionStoryIds: [],
+        },
+      }],
+    };
+    const filtered = methods.filterReport(report, [story], []);
+    expect(filtered.contentOpportunities).toEqual([]);
+    expect(filtered.opportunityDiagnostics.rejected).toBe(1);
+  });
+
+  it('still recovers Ladybird scrolling friction from one relevant comment sentence', () => {
+    const story = lead(5104, 'Ladybird is now in alpha', 'Ladybird browser', 'ladybird');
+    story.analysis.problems = ['Ladybird has some jerky scrolling behavior'];
+    story.comments = [{ id: 51041, by: 'reader', depth: 0,
+      text: 'A new browser written from scratch that actually works! The only minor issue: page scrolling is a bit jerky.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].evidenceQuote).toContain('scrolling is a bit jerky');
+    expect(results[0].evidenceQuote).not.toContain('written from scratch');
+    expect(methods.opportunityHasGroundedQuote(results[0], [story])).toBe(true);
+  });
+
+  it('keeps a directly supported installation-directory problem', () => {
+    const story = lead(5105, 'Show HN: Local AI desktop app', 'Local AI', 'local-ai');
+    story.analysis.problems = ['No option to change installation directory for models'];
+    story.comments = [{ id: 51051, by: 'reader', depth: 0,
+      text: 'I am missing the ability to change the installation directory for models. I need a different partition.',
+    }];
+    const results = methods.recoverContentOpportunities([story], new Set());
+    expect(results).toHaveLength(1);
+    expect(results[0].angle).toContain('installation directory');
+    expect(methods.opportunityHasGroundedQuote(results[0], [story])).toBe(true);
+  });
+});
+
 describe('Narrative summary and claim attribution', () => {
   it('describes the actual technical debate, not just story titles', () => {
     const story = lead(61, 'The Mythical Man-Month in the Age of AI',
