@@ -898,6 +898,81 @@ describe('Editorial research Snapshot: one evidence-grounded paragraph', () => {
     } finally { spy.mockRestore(); }
   });
 
+  it('recovers an incorrect model evidence-layer label only from a uniquely matching quote', async () => {
+    const ladybird = researchRecord(10201, 'Ladybird is now in alpha', 'browser scrolling',
+      'The Ladybird browser alpha has jerky page scrolling, though most websites load correctly.');
+    const nginx = researchRecord(10202, 'NGINX HTTP/2 vulnerability', 'web server upgrades',
+      'Updating NGINX HTTP/2 configurations is challenging when legacy reverse proxies are involved.');
+    const paragraph =
+      'A Ladybird tester reported jerky page scrolling even though browser pages otherwise loaded correctly, suggesting a concrete area for improvement. Separately, NGINX operators described challenges updating HTTP/2 configurations because older reverse proxies complicated their upgrade plans.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph, claims: [
+        { storyId: 10201,
+          claimText: 'reported jerky page scrolling even though browser pages otherwise loaded correctly',
+          supportQuote: ladybird.comments[0].text, layer: 'developerProblems' },
+        { storyId: 10202,
+          claimText: 'challenges updating HTTP/2 configurations because older reverse proxies complicated their upgrade plans',
+          supportQuote: nginx.comments[0].text, layer: 'discussion' },
+      ] },
+      usage: { calls: 1, inputTokens: 480, outputTokens: 120 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot(
+        [ladybird, nginx], filtered([ladybird, nginx]));
+      expect(result.mode).toBe('editorial');
+      expect(result.text).toBe(paragraph);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('rejects invented layer labels if the quote cannot be uniquely matched', async () => {
+    const one = researchRecord(10203, 'Local model storage', 'storage permissions',
+      'Users cannot change the default directory for their downloaded model files.');
+    const two = researchRecord(10204, 'Web API authentication', 'API authentication',
+      'The team encountered token refresh errors when moving between environments.');
+    const paragraph = 'Local model users reported difficulties changing storage locations for downloaded model files across different devices. Meanwhile, API developers described problems refreshing authentication tokens when moving between separate testing and production environments.';
+    const spy = jest.spyOn(methods, 'completeStructured').mockResolvedValue({
+      data: { paragraph, claims: [
+        { storyId: 10203,
+          claimText: 'reported difficulties changing storage locations for downloaded model files',
+          supportQuote: 'Unrelated unsupported quotation about changing directories',
+          layer: 'developerProblems' },
+        { storyId: 10204,
+          claimText: 'problems refreshing authentication tokens when moving between separate testing and production environments',
+          supportQuote: two.comments[0].text, layer: 'discussion' },
+      ] },
+      usage: { calls: 1, inputTokens: 400, outputTokens: 110 },
+    });
+    try {
+      const result = await methods.composeEditorialSnapshot([one, two], filtered([one, two]));
+      expect(result.mode).toBe('fallback');
+    } finally { spy.mockRestore(); }
+  });
+
+  it('produces grammatical attributed fallback observations for the 30-day failure pattern', () => {
+    const proof = researchRecord(10205,
+      'Levent Alpöge claims proof of the Generalized Riemann Hypothesis',
+      'Generalized Riemann Hypothesis proof claim',
+      'Commenters questioned whether anyone could verify such a long mathematical proof.', 3000);
+    proof.analysis.problems = ['the practicality and verification of the proof due to its immense size and complexity'];
+    proof.analysis.discussionSummary =
+      'HN commenters questioned the practicality of verifying the claimed proof because of its size and complexity.';
+    const pqc = researchRecord(10206,
+      'NSA advises post-quantum cryptography transition',
+      'post-quantum cryptography transition',
+      'Upgrading legacy systems to post-quantum cryptography can be challenging.', 2800);
+    pqc.analysis.problems = ['legacy systems may not support modern cryptographic standards'];
+    pqc.analysis.discussionSummary =
+      'HN commenters described difficulties upgrading legacy systems to support post-quantum cryptography.';
+    const fallback = methods.buildEditorialSnapshotFallback([proof, pqc], {
+      sources: ['top'], depth: 'standard', scope: 'historical', historicalRangeDays: 30,
+    });
+    expect(fallback).toContain('HN commenters questioned the practicality of verifying');
+    expect(fallback).toContain('difficulties upgrading legacy systems');
+    expect(fallback).not.toMatch(/Discussion of .* examined/i);
+    expect(fallback).not.toMatch(/discussion of .* examined/i);
+    expect(fallback.split(/[.!?]\s+/).length).toBe(2);
+  });
+
   it('rejects a paragraph when a claimed discussion quote belongs only to the source', async () => {
     const one = researchRecord(10105, 'Project A', 'Desktop storage',
       'I cannot move local AI models into a different installation directory.');
